@@ -1,6 +1,6 @@
 import Foundation
 import Vision
-import CoreVideo
+import CoreGraphics
 
 struct OCRResult {
     let text: String
@@ -8,14 +8,14 @@ struct OCRResult {
 }
 
 enum SubtitleOCR {
-    static func recognize(_ pixelBuffer: CVPixelBuffer) throws -> OCRResult {
+    static func recognize(_ image: CGImage) throws -> OCRResult {
         let request = VNRecognizeTextRequest()
         request.recognitionLevel = .accurate
         request.recognitionLanguages = ["en-US"]
         request.usesLanguageCorrection = true
         // Vision coordinates start at the lower left. Only the subtitle band is read.
         request.regionOfInterest = CGRect(x: 0.04, y: 0.06, width: 0.92, height: 0.29)
-        try VNImageRequestHandler(cvPixelBuffer: pixelBuffer).perform([request])
+        try VNImageRequestHandler(cgImage: image).perform([request])
 
         let lines = (request.results ?? [])
             .sorted { $0.boundingBox.midY > $1.boundingBox.midY }

@@ -1,24 +1,26 @@
 import AppKit
 import AVFoundation
 import AVKit
-import QuartzCore
 
 final class VideoSource {
     let player: AVPlayer
     let view: AVPlayerView
-    private let output: AVPlayerItemVideoOutput
+    private let imageGenerator: AVAssetImageGenerator
     private var timer: Timer?
     private let queue = DispatchQueue(label: "GTAOverlay.vision", qos: .userInitiated)
     private var processing = false
+    private var stopped = false
     var onResult: ((OCRResult, TimeInterval) -> Void)?
     var onError: ((Error) -> Void)?
+    var onReady: (() -> Void)?
 
     init(url: URL) {
-        let item = AVPlayerItem(url: url)
-        output = AVPlayerItemVideoOutput(pixelBufferAttributes: [
-            kCVPixelBufferPixelFormatTypeKey as String: Int(kCVPixelFormatType_32BGRA)
-        ])
-        item.add(output)
+        let asset = AVURLAsset(url: url)
+        let item = AVPlayerItem(asset: asset)
+        imageGenerator = AVAssetImageGenerator(asset: asset)
+        imageGenerator.appliesPreferredTrackTransform = true
+        imageGenerator.requestedTimeToleranceBefore = .zero
+        imageGenerator.requestedTimeToleranceAfter = .zero
         player = AVPlayer(playerItem: item)
         view = AVPlayerView()
         view.player = player
@@ -27,26 +29,49 @@ final class VideoSource {
     }
 
     func start() {
-        player.play()
-        timer = Timer.scheduledTimer(withTimeInterval: 0.25, repeats: true) { [weak self] _ in
-            self?.sample()
+        stopped = false
+        // Vision can spend many seconds loading its model on the first request.
+        // Warm it before starting playback so the first subtitle is not missed.
+        queue.async { [weak self] in
+            let result = Result { () -> OCRResult in
+                guard let self else { throw VideoSourceError.unavailable }
+                let image = try self.imageGenerator.copyCGImage(at: .zero, actualTime: nil)
+                return try SubtitleOCR.recognize(image)
+            }
+            DispatchQueue.main.async {
+                guard let self, !self.stopped else { return }
+                switch result {
+                case .success(let value): self.onResult?(value, 0)
+                case .failure(let error): self.onError?(error)
+                }
+                self.onReady?()
+                self.player.play()
+                self.timer = Timer.scheduledTimer(withTimeInterval: 0.25, repeats: true) { [weak self] _ in
+                    self?.sample()
+                }
+            }
         }
     }
 
     func stop() {
+        stopped = true
         timer?.invalidate()
         timer = nil
         player.pause()
     }
 
     private func sample() {
-        guard !processing else { return }
+        guard !processing, player.rate > 0 else { return }
         let time = player.currentTime()
-        guard time.isNumeric, let buffer = output.copyPixelBuffer(forItemTime: time, itemTimeForDisplay: nil) else { return }
+        guard time.isNumeric, time.seconds >= 0 else { return }
         processing = true
         let seconds = time.seconds
         queue.async { [weak self] in
-            let result = Result { try SubtitleOCR.recognize(buffer) }
+            let result = Result {
+                let image = try self?.imageGenerator.copyCGImage(at: time, actualTime: nil)
+                guard let image else { throw VideoSourceError.unavailable }
+                return try SubtitleOCR.recognize(image)
+            }
             DispatchQueue.main.async {
                 guard let self else { return }
                 self.processing = false
@@ -58,3 +83,5 @@ final class VideoSource {
         }
     }
 }
+
+private enum VideoSourceError: Error { case unavailable }
