@@ -1,0 +1,26 @@
+# Local brief and game footage are inputs, not redistributable source.
+/BRIEF.md
+*.mp4
+*.mov
+*.mkv
+
+# Game-derived corpus and dictionary data must stay outside this repository.
+**/corpus/
+**/dictionary/
+**/dictionaries/
+*.jsonl
+*.gguf
+*.sqlite
+*.sqlite-*
+*.db
+
+# Build and machine-local state.
+.build/
+DerivedData/
+*.app/
+.DS_Store
+.swiftpm/
+*.xcuserstate
+*.xcuserdata/
+.env
+.env.*
