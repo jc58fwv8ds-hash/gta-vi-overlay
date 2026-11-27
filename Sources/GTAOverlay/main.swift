@@ -52,7 +52,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
                     do {
                         let translation = try await self.translator.translate(changed)
                         guard version == self.translationVersion else { return }
-                        self.overlay.show(translation)
+                        self.overlay.show(translation, above: result.top,
+                                          videoSize: result.videoSize)
                         print("Translation: \(translation)")
                     } catch {
                         fputs("Translation failed: \(error.localizedDescription)\n", stderr)

@@ -6,6 +6,7 @@ final class VideoSource {
     let player: AVPlayer
     let view: AVPlayerView
     private let imageGenerator: AVAssetImageGenerator
+    private let ocr = SubtitleOCR()
     private var timer: Timer?
     private let queue = DispatchQueue(label: "GTAOverlay.vision", qos: .userInitiated)
     private var processing = false
@@ -36,7 +37,7 @@ final class VideoSource {
             let result = Result { () -> OCRResult in
                 guard let self else { throw VideoSourceError.unavailable }
                 let image = try self.imageGenerator.copyCGImage(at: .zero, actualTime: nil)
-                return try SubtitleOCR.recognize(image)
+                return try self.ocr.recognize(image)
             }
             DispatchQueue.main.async {
                 guard let self, !self.stopped else { return }
@@ -68,9 +69,9 @@ final class VideoSource {
         let seconds = time.seconds
         queue.async { [weak self] in
             let result = Result {
-                let image = try self?.imageGenerator.copyCGImage(at: time, actualTime: nil)
-                guard let image else { throw VideoSourceError.unavailable }
-                return try SubtitleOCR.recognize(image)
+                guard let self else { throw VideoSourceError.unavailable }
+                let image = try self.imageGenerator.copyCGImage(at: time, actualTime: nil)
+                return try self.ocr.recognize(image)
             }
             DispatchQueue.main.async {
                 guard let self else { return }
