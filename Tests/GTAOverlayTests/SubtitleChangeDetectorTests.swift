@@ -1,0 +1,23 @@
+import XCTest
+@testable import GTAOverlay
+
+final class SubtitleChangeDetectorTests: XCTestCase {
+    func testNewBlockNeedsTwoObservationsAndDuplicatesDoNotRepeat() {
+        var detector = SubtitleChangeDetector()
+        XCTAssertNil(detector.observe("Hello\nthere", at: 0))
+        XCTAssertEqual(detector.observe("Hello\nthere", at: 0.25), "Hello\nthere")
+        XCTAssertNil(detector.observe("Hello\nthere", at: 0.5))
+        XCTAssertNil(detector.observe("Hello\nthere", at: 0.75))
+        XCTAssertNil(detector.observe("Goodbye", at: 1))
+        XCTAssertEqual(detector.observe("Goodbye", at: 1.25), "Goodbye")
+    }
+
+    func testBriefBlankDoesNotClearCurrentSubtitle() {
+        var detector = SubtitleChangeDetector()
+        _ = detector.observe("Stay", at: 0)
+        _ = detector.observe("Stay", at: 0.25)
+        XCTAssertNil(detector.observe("", at: 0.5))
+        XCTAssertEqual(detector.current, "Stay")
+        XCTAssertNil(detector.observe("Stay", at: 0.75))
+    }
+}
