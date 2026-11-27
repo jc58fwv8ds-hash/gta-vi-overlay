@@ -20,4 +20,12 @@ final class SubtitleChangeDetectorTests: XCTestCase {
         XCTAssertEqual(detector.current, "Stay")
         XCTAssertNil(detector.observe("Stay", at: 0.75))
     }
+
+    func testTrailingPunctuationFlickerDoesNotRetranslate() {
+        var detector = SubtitleChangeDetector()
+        XCTAssertNil(detector.observe("Stranger: Okay...", at: 0))
+        XCTAssertEqual(detector.observe("Stranger: Okay...", at: 0.25), "Stranger: Okay...")
+        XCTAssertNil(detector.observe("Stranger: Okay.", at: 0.5))
+        XCTAssertNil(detector.observe("Stranger: Okay.", at: 0.75))
+    }
 }

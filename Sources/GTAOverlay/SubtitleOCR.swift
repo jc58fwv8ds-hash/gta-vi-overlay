@@ -14,7 +14,7 @@ enum SubtitleOCR {
         request.recognitionLanguages = ["en-US"]
         request.usesLanguageCorrection = true
         // Vision coordinates start at the lower left. Only the subtitle band is read.
-        request.regionOfInterest = CGRect(x: 0.04, y: 0.06, width: 0.92, height: 0.29)
+        request.regionOfInterest = CGRect(x: 0.03, y: 0.04, width: 0.94, height: 0.16)
         try VNImageRequestHandler(cgImage: image).perform([request])
 
         let lines = (request.results ?? [])
