@@ -11,9 +11,11 @@ final class VideoSource {
     private let queue = DispatchQueue(label: "GTAOverlay.vision", qos: .userInitiated)
     private var processing = false
     private var stopped = false
+    private var endObserver: NSObjectProtocol?
     var onResult: ((OCRResult, TimeInterval) -> Void)?
     var onError: ((Error) -> Void)?
     var onReady: (() -> Void)?
+    var onEnd: (() -> Void)?
 
     init(url: URL) {
         let asset = AVURLAsset(url: url)
@@ -27,6 +29,16 @@ final class VideoSource {
         view.player = player
         view.videoGravity = .resizeAspect
         view.controlsStyle = .floating
+        endObserver = NotificationCenter.default.addObserver(
+            forName: .AVPlayerItemDidPlayToEndTime, object: item, queue: .main
+        ) { [weak self] _ in
+            self?.stop()
+            self?.onEnd?()
+        }
+    }
+
+    deinit {
+        if let endObserver { NotificationCenter.default.removeObserver(endObserver) }
     }
 
     func start() {

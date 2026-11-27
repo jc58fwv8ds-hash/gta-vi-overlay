@@ -34,3 +34,11 @@ The source brief, model, game recording, corpora, and dictionary files remain lo
 - The actual demo's lower English subtitle band works as input. Example: `Cop: Hey! Hey! Hold it right there.` was recognized and Plamo returned `警官：おい！おい！ちょっと待て。`.
 - The initial OCR region was too tall and caught the demo's existing Japanese translation and other text. Restricted it to the lower 16% of the video, starting 4% from the bottom. Added punctuation-insensitive change comparison to avoid translating OCR flicker such as `Okay...` → `Okay.` twice.
 - The user rejected the resulting subtitle accuracy. The 480×270 source, OCR region, preprocessing, sampling, and change detection are under investigation; the app does not yet meet the benchmark.
+
+### Benchmark investigation and translation delivery
+
+- Manually reviewed the full 278.4-second recording, including the subtitle sequence through approximately 194 seconds. The local reference and raw OCR output contain game-derived text and remain outside Git.
+- The current narrow ROI recognized 43 of 67 reference physical subtitle lines at a 65% normalized string-similarity threshold. A wider recognition area with 2× scaling recognized 63 of 67 in an offline 4 fps frame pass. Strong contrast, monochrome processing, and Vision `.fast` were worse on sampled frames.
+- In a real-time playback run, change detection emitted matching text for 51 of the 67 reference lines. This is below the required 67 of 67 and remains open.
+- The original translation callback could discard a completed result when a newer OCR change incremented its version. Replaced it with an ordered queue that attempts every detected block and records detection, translation errors, display, and final counts in `~/Library/Application Support/GTAOverlay/diagnostics/`.
+- Plamo translated clean multi-line input in a single request. A first line-only conclusion from the console log was incorrect because a translated second line appeared on the following console line. Output with no Japanese is now rejected, and incomplete multi-line translations are retried line by line. The demo run before this fix contained five English-only Plamo outputs from badly recognized input.

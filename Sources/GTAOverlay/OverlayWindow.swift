@@ -38,8 +38,8 @@ private final class TranslationView: NSView {
 
     override func draw(_ dirtyRect: NSRect) {
         guard !translation.isEmpty else { return }
-        let width = bounds.width * 0.86
-        let font = NSFont.systemFont(ofSize: max(22, min(34, bounds.width / 27)), weight: .semibold)
+        let maxWidth = bounds.width * 0.78
+        let font = NSFont.systemFont(ofSize: max(18, min(26, bounds.width / 45)), weight: .semibold)
         let paragraph = NSMutableParagraphStyle()
         paragraph.alignment = .center
         paragraph.lineBreakMode = .byWordWrapping
@@ -53,14 +53,15 @@ private final class TranslationView: NSView {
         ]
         let attributed = NSAttributedString(string: translation, attributes: attributes)
         let measurement = attributed.boundingRect(
-            with: NSSize(width: width, height: bounds.height * 0.45),
+            with: NSSize(width: maxWidth, height: bounds.height * 0.45),
             options: [.usesLineFragmentOrigin, .usesFontLeading]
         )
+        let width = min(maxWidth, ceil(measurement.width) + 20)
         let height = min(ceil(measurement.height) + 20, bounds.height * 0.45)
         let videoRect = AVMakeRect(aspectRatio: videoSize, insideRect: bounds)
         let sourceTop = videoRect.minY + subtitleTop * videoRect.height
-        let y = min(max(sourceTop + 12, videoRect.minY + 12),
-                    videoRect.maxY - height - 12)
+        let y = min(max(sourceTop + 8, videoRect.minY + 8),
+                    videoRect.maxY - height - 8)
         let rect = NSRect(x: (bounds.width - width) / 2, y: y,
                           width: width, height: height)
         NSColor.black.withAlphaComponent(0.67).setFill()
