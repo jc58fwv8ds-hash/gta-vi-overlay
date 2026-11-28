@@ -63,4 +63,21 @@ final class ReadingCleanupTests: XCTestCase {
                        "地元の奴：よし、マジで話そう。（スペイン語）来いよ。")
         XCTAssertEqual(AppDelegate.normalizeSpanishCue("スペイン語で話してくれ"), "スペイン語で話してくれ")
     }
+
+    /// Notes 2215 / 2223.
+    func testNotes2215And2223() {
+        XCTAssertEqual(AppDelegate.cleanReadingLine("II Map"), "Map")
+        XCTAssertEqual(AppDelegate.cleanReadingLine("I Settings"), "Settings")
+        XCTAssertEqual(AppDelegate.cleanReadingLine("I Love You"), "I Love You")
+        XCTAssertEqual(AppDelegate.cleanReadingLine("12 scored P"), "")
+        XCTAssertEqual(AppDelegate.cleanReadingLine("$1,153 sag SO"), "")
+        XCTAssertEqual(AppDelegate.cleanReadingLine("VONEENGINEERE"), "")
+        XCTAssertEqual(AppDelegate.cleanReadingLine("NOTIFICATIONS"), "NOTIFICATIONS")
+        XCTAssertEqual(AppDelegate.cleanReadingLine("$59"), "$59")
+        XCTAssertEqual(AppDelegate.translateButtonRow("SELECT X BACK"), "選択 X 戻る")
+        XCTAssertNil(AppDelegate.translateButtonRow("WE SELL BATTERIES"))
+        XCTAssertEqual(SubtitleNoiseFilter.strayLineIndices(["Gambit bay"]), [0])
+        XCTAssertEqual(SubtitleNoiseFilter.strayLineIndices(["Thank you."]), [])
+        XCTAssertEqual(SubtitleNoiseFilter.strayLineIndices(["Lucia: Come on"]), [])
+    }
 }

@@ -280,6 +280,46 @@ final class CaptureSource: NSObject, InputSource, AVCaptureVideoDataOutputSample
         return out
     }
 
+    /// How subtitle-like the subtitle rows look (note 2158, second
+    /// cut): sharp luma steps (> 90 levels between samples 2 px apart)
+    /// counted along ten rows in the band where dialogue sits (frame
+    /// height 80-95 % from the top) across the middle 60 % of the
+    /// width. White glyphs with dark outlines make many such steps;
+    /// a moving background makes few. Calibrated on recordings with
+    /// `--textiness-bench`.
+    static func textiness(_ pixels: UnsafePointer<UInt8>, width: Int, height: Int,
+                          bytesPerRow: Int, stride: Int, offset: Int) -> Int {
+        var steps = 0
+        let x0 = width / 5, x1 = width * 4 / 5
+        for r in 0..<10 {
+            let y = Int(Double(height) * (0.80 + 0.15 * Double(r) / 9))
+            let row = pixels + y * bytesPerRow + offset
+            var previous = Int(row[x0 * stride])
+            var x = x0 + 2
+            while x < x1 {
+                let value = Int(row[x * stride])
+                if abs(value - previous) > 90 { steps += 1 }
+                previous = value
+                x += 2
+            }
+        }
+        return steps
+    }
+
+    static func textiness(_ buffer: CVPixelBuffer) -> Int {
+        CVPixelBufferLockBaseAddress(buffer, .readOnly)
+        defer { CVPixelBufferUnlockBaseAddress(buffer, .readOnly) }
+        let planar = CVPixelBufferIsPlanar(buffer)
+        guard let base = planar ? CVPixelBufferGetBaseAddressOfPlane(buffer, 0)
+                                : CVPixelBufferGetBaseAddress(buffer) else { return 0 }
+        return textiness(base.assumingMemoryBound(to: UInt8.self),
+                         width: planar ? CVPixelBufferGetWidthOfPlane(buffer, 0) : CVPixelBufferGetWidth(buffer),
+                         height: planar ? CVPixelBufferGetHeightOfPlane(buffer, 0) : CVPixelBufferGetHeight(buffer),
+                         bytesPerRow: planar ? CVPixelBufferGetBytesPerRowOfPlane(buffer, 0)
+                                             : CVPixelBufferGetBytesPerRow(buffer),
+                         stride: planar ? 1 : 4, offset: planar ? 0 : 1)
+    }
+
     /// A change worth reading: three or more cells moved by more than
     /// 24 levels (text appearing is strong and local; sensor noise
     /// and slow fades are not).
@@ -1046,6 +1086,7 @@ final class CaptureSource: NSObject, InputSource, AVCaptureVideoDataOutputSample
         }
         lastOCRBandSignature = band
         lastSampleAt = capturedAt
+        let frameTextiness = Self.textiness(pixelBuffer)
         processing = true
         let seconds = capturedAt - startedAt
         let dispatch = ocrDispatchSet()
@@ -1058,7 +1099,7 @@ final class CaptureSource: NSObject, InputSource, AVCaptureVideoDataOutputSample
             // abandoned" (note 2157). The completion is still stamped
             // — the app answered — so no stall logic fires.
             var skipDelivery = false
-            let result = Result { () -> OCRResult in
+            let rawResult = Result { () -> OCRResult in
                 let ci = CIImage(cvPixelBuffer: pixelBuffer)
                 guard let frame = self.context.createCGImage(ci, from: ci.extent) else {
                     throw CaptureError.frameUnavailable
@@ -1162,6 +1203,11 @@ final class CaptureSource: NSObject, InputSource, AVCaptureVideoDataOutputSample
             // stamping it would make the stall detector
             // blind to a wedged screen perform.
             if !gateBusy { self.stampOCRCompletion() }
+            let result = rawResult.map { value -> OCRResult in
+                var value = value
+                value.textiness = frameTextiness
+                return value
+            }
             if case .success(let value) = result, !value.text.isEmpty {
                 self.stateLock.lock()
                 self.lastSubtitleTextAtStorage = capturedAt

@@ -47,6 +47,9 @@ struct OCRResult {
     /// with them (C7: a weapon-menu warning landed between the two
     /// lines of Andrew's subtitle, 2026-11-28 (Sat) 20:44:53).
     var lineBoxes: [[Double]] = []
+    /// CaptureSource.textiness of the frame (note 2158 calibration),
+    /// -1 when not measured.
+    var textiness: Int = -1
 }
 
 /// Reuses Vision's request and sequence handler to avoid long-session stalls.

@@ -134,4 +134,119 @@ final class OCRWorkerClientTests: XCTestCase {
         kill(pid0, SIGCONT)
         _ = pid1
     }
+
+    /// 2156 follow-up: replacing one worker must never break another
+    /// client's pipes. killLocked used to close() the read descriptor
+    /// by number while the Pipe's FileHandle still owned it; when the
+    /// old Process/Pipe was released the number was closed a second
+    /// time — by then possibly reused by the other client's new pipe
+    /// (live 22:02:21: both subtitle workers failed at once).
+    func testReplacingOneWorkerDoesNotBreakTheOther() throws {
+        guard FileManager.default.isExecutableFile(atPath: workerBinary.path) else {
+            throw XCTSkip("worker binary not built")
+        }
+        let saved = OCRWorkerClient.budgetCount
+        let victim = OCRWorkerClient(kind: "subtitle", executableURL: workerBinary)
+        let bystander = OCRWorkerClient(kind: "subtitle", executableURL: workerBinary)
+        defer { victim.terminate(); bystander.terminate() }
+        _ = saved
+        _ = try bystander.send(op: .ping, image: nil, timeout: 10)
+        var failures = 0, pings = 0
+        let done = DispatchSemaphore(value: 0)
+        DispatchQueue.global().async {
+            for _ in 0..<4 {
+                _ = try? victim.send(op: .hang, image: nil, timeout: 0.2)   // kill + replace
+                _ = try? victim.send(op: .ping, image: nil, timeout: 10)    // relaunch
+            }
+            done.signal()
+        }
+        while done.wait(timeout: .now()) == .timedOut {
+            pings += 1
+            if (try? bystander.send(op: .ping, image: nil, timeout: 5)) == nil { failures += 1 }
+        }
+        print("FD_RACE pings \(pings) bystander failures \(failures) bystander restarts \(bystander.restarts)")
+        XCTAssertEqual(failures, 0)
+        XCTAssertEqual(bystander.restarts, 0)
+    }
+
+    /// Same race on one client: kill, relaunch, then use the new worker
+    /// after a pause (the old Process/Pipe is released in between).
+    func testRelaunchedWorkerSurvivesTheOldOnesRelease() throws {
+        guard FileManager.default.isExecutableFile(atPath: workerBinary.path) else {
+            throw XCTSkip("worker binary not built")
+        }
+        var failures = 0
+        for _ in 0..<6 {
+            let client = OCRWorkerClient(kind: "subtitle", executableURL: workerBinary)
+            _ = try? client.send(op: .ping, image: nil, timeout: 10)
+            _ = try? client.send(op: .hang, image: nil, timeout: 0.2)     // kill
+            _ = try? client.send(op: .ping, image: nil, timeout: 10)      // relaunch
+            Thread.sleep(forTimeInterval: 0.5)
+            if (try? client.send(op: .ping, image: nil, timeout: 5)) == nil { failures += 1 }
+            client.terminate()
+        }
+        print("FD_SELF failures \(failures) of 6")
+        XCTAssertEqual(failures, 0)
+    }
+
+    /// The live order: A starts, B starts afterwards (its pipes can take
+    /// descriptor numbers A's launch already released), then A is
+    /// killed and its old Pipe objects are freed. B must keep working.
+    func testKillingAnOlderWorkerKeepsANewerOnesPipes() throws {
+        guard FileManager.default.isExecutableFile(atPath: workerBinary.path) else {
+            throw XCTSkip("worker binary not built")
+        }
+        var failures = 0
+        for _ in 0..<6 {
+            let a = OCRWorkerClient(kind: "subtitle", executableURL: workerBinary)
+            let b = OCRWorkerClient(kind: "subtitle", executableURL: workerBinary)
+            _ = try? a.send(op: .ping, image: nil, timeout: 10)
+            _ = try? b.send(op: .ping, image: nil, timeout: 10)
+            _ = try? a.send(op: .hang, image: nil, timeout: 0.2)      // kill A
+            Thread.sleep(forTimeInterval: 0.3)
+            if (try? b.send(op: .ping, image: nil, timeout: 5)) == nil || b.restarts > 0 { failures += 1 }
+            a.terminate(); b.terminate()
+        }
+        print("FD_CROSS failures \(failures) of 6")
+        XCTAssertEqual(failures, 0)
+    }
+
+    /// Replays the live 22:02 sequence on the pool: freeze the active
+    /// worker (hedge, then it is killed and rewarmed), then SIGKILL the
+    /// other one; the next frames must be answered.
+    func testPoolSurvivesFreezeThenKillOfTheOther() throws {
+        guard FileManager.default.isExecutableFile(atPath: workerBinary.path) else {
+            throw XCTSkip("worker binary not built")
+        }
+        let pool = OCRWorkerPool(kind: "subtitle", executableURL: workerBinary)
+        var events: [String] = []
+        let eventLock = NSLock()
+        pool.onEvent = { name, fields in
+            eventLock.lock(); events.append("\(name) \(fields["slot"] ?? fields["to_slot"] ?? "") \(fields["reason"] ?? fields["ok"] ?? "")"); eventLock.unlock()
+        }
+        defer { pool.terminate() }
+        let context = CGContext(data: nil, width: 1920, height: 1080, bitsPerComponent: 8,
+                                bytesPerRow: 1920 * 4, space: CGColorSpaceCreateDeviceRGB(),
+                                bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue)!
+        let frame = context.makeImage()!
+        for _ in 0..<600 {
+            if pool.pids.allSatisfy({ $0 != nil }), (try? pool.recognize(frame)) != nil { break }
+            Thread.sleep(forTimeInterval: 0.1)
+        }
+        Thread.sleep(forTimeInterval: 0.5)
+        guard let frozen = pool.pids[0], let other = pool.pids[1] else { return XCTFail("pids") }
+        kill(frozen, SIGSTOP)
+        for _ in 0..<12 { _ = try? pool.recognize(frame); Thread.sleep(forTimeInterval: 0.25) }
+        kill(other, SIGKILL)
+        var worst = 0.0, failed = 0
+        for _ in 0..<8 {
+            let t = CFAbsoluteTimeGetCurrent()
+            if (try? pool.recognize(frame)) == nil { failed += 1 }
+            worst = max(worst, CFAbsoluteTimeGetCurrent() - t)
+            Thread.sleep(forTimeInterval: 0.25)
+        }
+        eventLock.lock(); let log = events; eventLock.unlock()
+        print("POOL_SEQ failed \(failed) worst \(Int(worst * 1000)) ms events: \(log.joined(separator: " | "))")
+        XCTAssertEqual(failed, 0)
+    }
 }

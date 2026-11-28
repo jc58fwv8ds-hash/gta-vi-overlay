@@ -292,6 +292,7 @@ final class OCRWorkerClient {
     private var process: Process?
     private var toWorker: FileHandle?
     private var fromWorker: Int32 = -1
+    private var fromWorkerHandle: FileHandle?
     private var nextID: UInt32 = 0
     /// Replacements since launch (kill on timeout or death).
     private(set) var restarts = 0
@@ -315,13 +316,29 @@ final class OCRWorkerClient {
 
     private func killLocked() {
         if let process, process.isRunning {
-            kill(process.processIdentifier, SIGKILL)
-            process.waitUntilExit()
+            let pid = process.processIdentifier
+            kill(pid, SIGKILL)
+            // Bounded wait, not waitUntilExit(): that call hung for good
+            // in a test run (sampled: main thread parked in
+            // -[NSConcreteTask waitUntilExit] after SIGKILL). SIGKILL is
+            // not catchable; the process is gone or a zombie within
+            // milliseconds, and Foundation reaps it on its own.
+            let until = CFAbsoluteTimeGetCurrent() + 2
+            while process.isRunning, kill(pid, 0) == 0, CFAbsoluteTimeGetCurrent() < until {
+                usleep(5_000)
+            }
         }
-        if fromWorker >= 0 { close(fromWorker) }
+        // Close through the FileHandles only. A raw close() of the
+        // read descriptor left the Pipe's FileHandle owning the number,
+        // and releasing the old Process/Pipe closed it a second time —
+        // by then the number belonged to the other slot's new pipe,
+        // whose worker saw EOF on stdin and exited (live 22:02:21, and
+        // reproduced by testPoolSurvivesFreezeThenKillOfTheOther).
+        try? fromWorkerHandle?.close()
         try? toWorker?.close()
         process = nil
         toWorker = nil
+        fromWorkerHandle = nil
         fromWorker = -1
     }
 
@@ -342,6 +359,7 @@ final class OCRWorkerClient {
         toWorker = input.fileHandleForWriting
         let writeFD = input.fileHandleForWriting.fileDescriptor
         _ = fcntl(writeFD, F_SETFL, fcntl(writeFD, F_GETFL) | O_NONBLOCK)
+        fromWorkerHandle = output.fileHandleForReading
         fromWorker = output.fileHandleForReading.fileDescriptor
     }
 
@@ -387,7 +405,8 @@ final class OCRWorkerClient {
         let deadline = CFAbsoluteTimeGetCurrent() + timeout
         guard let toWorker else { throw ClientError.workerDied }
         guard OCRWorkerWire.writeAll(toWorker.fileDescriptor, frame, deadline: deadline) else {
-            let timedOut = CFAbsoluteTimeGetCurrent() >= deadline
+            // poll()'s millisecond rounding can return a hair early.
+            let timedOut = CFAbsoluteTimeGetCurrent() >= deadline - 0.01
             noteReplacementLocked(timedOut ? "write_timeout" : "write_failed"); killLocked()
             throw timedOut ? ClientError.timeout : ClientError.workerDied
         }
@@ -779,4 +798,40 @@ final class OCRWorkerPool {
         if let reply { return reply }
         throw PoolError.allFailed
     }
+}
+
+
+/// `--textiness-bench <video> [frames]`: for frames pulled evenly from a
+/// recording, prints CaptureSource.textiness next to whether the
+/// subtitle OCR found any text, to calibrate the idle threshold
+/// (note 2158). Runs Vision in this process only.
+func runTextinessBench(videoPath: String, frameCount: Int) -> Never {
+    let asset = AVURLAsset(url: URL(fileURLWithPath: videoPath))
+    let generator = AVAssetImageGenerator(asset: asset)
+    generator.requestedTimeToleranceBefore = .zero
+    generator.requestedTimeToleranceAfter = .zero
+    let duration = CMTimeGetSeconds(asset.duration)
+    let ocr = SubtitleOCR()
+    var withText: [Int] = [], withoutText: [Int] = []
+    for index in 0..<frameCount {
+        let seconds = duration * (Double(index) + 0.5) / Double(frameCount)
+        guard let image = try? generator.copyCGImage(at: CMTime(seconds: seconds, preferredTimescale: 600),
+                                                     actualTime: nil),
+              let pixels = OCRWorkerWire.pixels(of: image) else { continue }
+        let score = pixels.data.withUnsafeBytes { raw in
+            CaptureSource.textiness(raw.bindMemory(to: UInt8.self).baseAddress!,
+                                    width: image.width, height: image.height,
+                                    bytesPerRow: pixels.bytesPerRow, stride: 4, offset: 1)
+        }
+        let text = (try? ocr.recognize(image))?.text ?? ""
+        if text.isEmpty { withoutText.append(score) } else { withText.append(score) }
+        print("TEXTINESS \(String(format: "%6.1f", seconds))s score \(score) text \(text.isEmpty ? "-" : String(text.replacingOccurrences(of: "\n", with: " / ").prefix(50)))")
+    }
+    func summary(_ values: [Int]) -> String {
+        let sorted = values.sorted()
+        guard !sorted.isEmpty else { return "n=0" }
+        return "n=\(sorted.count) min \(sorted.first!) p10 \(sorted[sorted.count / 10]) median \(sorted[sorted.count / 2]) p90 \(sorted[sorted.count * 9 / 10]) max \(sorted.last!)"
+    }
+    print("TEXTINESS_SUMMARY with text: \(summary(withText)) | without text: \(summary(withoutText))")
+    exit(0)
 }

@@ -124,6 +124,16 @@ enum SubtitleNoiseFilter {
         if lines.allSatisfy({ isBare($0, maxWords: 1) }) {
             return Array(lines.indices)
         }
+        // A lone label: one line, no speaker, no punctuation, two or
+        // three words starting with a capital ("Gambit bay", a map card
+        // heading caught in the subtitle band, note 2223). Over every
+        // detection of 2026-11-28 the only such blocks were this one
+        // and the "Make the" scraps.
+        if lines.count == 1, isBare(lines[0], maxWords: 3),
+           lines[0].split(separator: " ").count >= 2,
+           let first = lines[0].first, first.isUppercase {
+            return [0]
+        }
         return []
     }
 }

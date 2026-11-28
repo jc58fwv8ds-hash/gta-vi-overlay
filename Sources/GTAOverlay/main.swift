@@ -263,7 +263,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     /// Last time the shown reading display was revalidated (or
     /// shown); if this goes stale the display is stale by
     /// definition, whatever the scan layer is doing.
-    private var lastReadingValidationAt: Date?
+    private var lastReadingValidationAt: Date? {
+        didSet {
+            if lastReadingValidationAt != nil {
+                readingValidatedSignature = (source as? CaptureSource)?.latestFullSignature ?? []
+            }
+        }
+    }
+    /// The picture's luma grid when the reading display was last
+    /// confirmed. During a scan stall the display is kept as long as
+    /// the picture has not changed since (note 2215: 64 clears with
+    /// reason vision_stalled read as "translation abandoned").
+    private var readingValidatedSignature: [UInt8] = []
+    private func screenChangedSinceReadingValidation() -> Bool {
+        guard let capture = source as? CaptureSource else { return true }
+        return CaptureSource.signatureChanged(capture.latestFullSignature, readingValidatedSignature)
+    }
     private var healthTimer: Timer?
 
     /// Notes that the gate has been held for over 45 seconds
@@ -687,6 +702,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             self.logger.record("ocr_frame", seconds: seconds,
                                fields: ["text": result.text, "confidence": result.confidence,
                                         "ocr_ms": result.ocrMilliseconds,
+                                        "textiness": result.textiness,
                                         "frame_age_ms": result.frameAgeMilliseconds,
                                         "frame_width": result.videoSize.width,
                                         "frame_height": result.videoSize.height,
@@ -2622,8 +2638,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         // 2026-11-28 (Sat) 16:38).
         if let capture = source as? CaptureSource,
            capture.isSubtitleOCRStalled,
-           readingOverlayShown || readingPanelAutoShown {
-            clearReadingDisplay(reason: "vision_stalled")
+           readingOverlayShown || readingPanelAutoShown,
+           screenChangedSinceReadingValidation() {
+            clearReadingDisplay(reason: "screen_changed_during_stall")
         }
         // If the subtitle OCR's own recoveries restore
         // nothing — two queue/engine swaps with no completion
@@ -2655,7 +2672,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         }
         if readingOverlayShown || readingPanelAutoShown,
            let validated = lastReadingValidationAt,
-           now.timeIntervalSince(validated) > 15 {
+           now.timeIntervalSince(validated) > 15,
+           screenChangedSinceReadingValidation() {
             logger.record("reading_ttl_cleared", fields: [:])
             readingShownFingerprint = ""
             autoReadShownFingerprint = ""
@@ -2983,7 +3001,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             // The raw line is looked up first: an entry may include
             // what cleaning removes ("2d view r3").
             let rawTrimmed = rawLines[index].trimmingCharacters(in: .whitespacesAndNewlines)
-            if let term = Self.lookupReadingTerm(rawTrimmed) ?? Self.lookupReadingTerm(trimmed) {
+            if let term = Self.lookupReadingTerm(rawTrimmed) ?? Self.lookupReadingTerm(trimmed)
+                ?? Self.translateButtonRow(trimmed) {
                 openUnit = nil
                 fixed[index] = term
             } else if Self.isTokenLine(trimmed) {
@@ -3115,6 +3134,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         }
         while let first = tokens.first, isHint(first) { tokens.removeFirst() }
         while let last = tokens.last, isHint(last) { tokens.removeLast() }
+        // A stroke-shaped icon read as "I", "II", "l" or "|" in front
+        // of a known menu label ("I Settings" -> 「秘密の隠し場所！」,
+        // "II Map"; notes 2215, 2223). "I" is otherwise kept as a word.
+        if tokens.count >= 2, let first = tokens.first,
+           first.count <= 2, first.allSatisfy({ "Il|1".contains($0) }),
+           lookupReadingTerm(tokens.dropFirst().joined(separator: " ")) != nil {
+            tokens.removeFirst()
+        }
+        if isReadingNoise(tokens) { return "" }
         // Only in front of a one- or two-word Title-Case name, which
         // is where the garbled icons appear (PS5 and phone menus:
         // Help, Settings, Map, Photo Studio). ALL-CAPS game UI keeps
@@ -3130,6 +3158,65 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             tokens.removeFirst()
         }
         return tokens.joined(separator: " ")
+    }
+
+    /// OCR scraps in reading mode (notes 2215, 2223), dropped before
+    /// translation: a short line holding a number and ending on a
+    /// one- or two-letter scrap ("12 scored P", "$1,153 sag SO"), or a
+    /// single run-together capitals token of ten or more letters that
+    /// is neither a dictionary term nor an English word
+    /// ("VONEENGINEERE").
+    static func isReadingNoise(_ tokens: [String]) -> Bool {
+        if (2...4).contains(tokens.count), let last = tokens.last,
+           (1...2).contains(last.count), last.allSatisfy({ $0.isLetter }),
+           tokens.contains(where: { token in
+               token.contains(where: { $0.isNumber })
+                   && token.allSatisfy { $0.isNumber || "$,.€£%".contains($0) }
+           }) {
+            return true
+        }
+        if tokens.count == 1, let word = tokens.first, word.count >= 10,
+           word.allSatisfy({ $0.isUppercase }), readingTerms[word.lowercased()] == nil {
+            let checker = { NSSpellChecker.shared.checkSpelling(of: word.lowercased(), startingAt: 0).location }
+            let miss = Thread.isMainThread ? checker() : DispatchQueue.main.sync(execute: checker)
+            return miss != NSNotFound
+        }
+        return false
+    }
+
+    /// A row of button prompts: capitals phrases separated by button
+    /// letters and bullets ("PHOTO STUDIO • SELECT X BACK", from
+    /// "...BACK O" after the trailing hint is trimmed). Each phrase is
+    /// resolved from the dictionary and the separators kept, so the
+    /// row is never translated as one sentence (note 2215:
+    /// 「Xを回収せよ！」). Nil unless every phrase is in the dictionary.
+    static func translateButtonRow(_ line: String) -> String? {
+        let tokens = line.split(separator: " ").map(String.init)
+        let isSeparator: (String) -> Bool = { token in
+            buttonHintTokens.contains(token.lowercased())
+                || !token.contains(where: { $0.isLetter || $0.isNumber })
+        }
+        guard tokens.count >= 3, tokens.contains(where: isSeparator) else { return nil }
+        var out: [String] = []
+        var phrase: [String] = []
+        func flush() -> Bool {
+            guard !phrase.isEmpty else { return true }
+            guard let term = lookupReadingTerm(phrase.joined(separator: " ")) else { return false }
+            out.append(term)
+            phrase = []
+            return true
+        }
+        for token in tokens {
+            if isSeparator(token) {
+                guard flush() else { return nil }
+                out.append(token)
+            } else {
+                guard token == token.uppercased() else { return nil }
+                phrase.append(token)
+            }
+        }
+        guard flush() else { return nil }
+        return out.joined(separator: " ")
     }
 
     /// What a garbled menu icon reads as: one character ("m", "1",
@@ -3736,6 +3823,13 @@ if let index = CommandLine.arguments.firstIndex(of: "--ocr-worker-bench"),
     let count = index + 2 < CommandLine.arguments.count
         ? Int(CommandLine.arguments[index + 2]) ?? 40 : 40
     runOCRWorkerBench(videoPath: CommandLine.arguments[index + 1], frameCount: count)
+}
+
+if let index = CommandLine.arguments.firstIndex(of: "--textiness-bench"),
+   index + 1 < CommandLine.arguments.count {
+    let count = index + 2 < CommandLine.arguments.count
+        ? Int(CommandLine.arguments[index + 2]) ?? 120 : 120
+    runTextinessBench(videoPath: CommandLine.arguments[index + 1], frameCount: count)
 }
 
 let app = NSApplication.shared
