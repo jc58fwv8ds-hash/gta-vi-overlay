@@ -181,6 +181,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private var lastDisplayAt = Date.distantPast
     private var captureAlertShown = false
     private var autoReadEmptyStreak = 0
+    /// Book / magazine reading view (note 0227).
+    private var bookReader: BookReaderWindow?
     /// All text blocks of the latest instruction scan (chip obstacles).
     private var instructionObstacles: [CGRect] = []
     private var autoReadShownTexts: Set<String> = []
@@ -193,6 +195,59 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         Set(blocks.flatMap { $0.text.components(separatedBy: "\n") }
             .map { $0.lowercased().trimmingCharacters(in: .whitespaces) }
             .filter { $0.count >= 3 && !$0.split(separator: " ").allSatisfy { isPriceToken(String($0)) } })
+    }
+
+    /// A reading result worth a display: after the panel's own filtering,
+    /// a block of three or more words, or at least 20 letters in all.
+    static func worthShowing(_ results: [(source: String, translation: String, bounds: CGRect)]) -> Bool {
+        let blocks = ReadingPanel.panelBlocks(results)
+        if blocks.contains(where: { $0.source.split(whereSeparator: { $0 == " " || $0 == "\n" }).count >= 3 }) {
+            return true
+        }
+        return blocks.reduce(0) { $0 + $1.source.filter(\.isLetter).count } >= 20
+    }
+
+    static func jaccard(_ a: Set<String>, _ b: Set<String>) -> Double {
+        guard !a.isEmpty, !b.isEmpty else { return 0 }
+        return Double(a.intersection(b).count) / Double(a.union(b).count)
+    }
+
+    /// The game's book / magazine controls (note 0227). Two of the
+    /// distinctive ones on screen mark a reading page.
+    static let bookControlLabels: Set<String> = [
+        "close", "next page", "previous page", "prev page", "scroll", "hide text", "show text",
+        "put back", "put down", "back", "zoom", "turn page", "exit"]
+    private static let distinctiveBookControls: Set<String> = [
+        "next page", "previous page", "prev page", "hide text", "show text", "put back", "turn page"]
+
+    static func isBookScreen(_ blocks: [ScreenOCR.Block]) -> Bool {
+        var found = Set<String>()
+        for line in blocks.flatMap({ $0.text.components(separatedBy: "\n") }) {
+            let key = ReadingTranslationCache.key(cleanReadingLine(line))
+            for label in distinctiveBookControls where key.contains(label) {
+                found.insert(label)
+            }
+        }
+        return found.count >= 2
+    }
+
+    /// The page's own text: control labels, button rows, amounts and
+    /// scraps removed line by line, empty blocks dropped, reading order kept.
+    static func bookContentBlocks(_ blocks: [ScreenOCR.Block]) -> [ScreenOCR.Block] {
+        let controlWords: Set<String> = ["close", "next", "previous", "prev", "page", "scroll",
+                                         "hide", "show", "text", "put", "back", "down", "zoom", "turn", "exit"]
+        return blocks.compactMap { block in
+            let lines = block.text.components(separatedBy: "\n").filter { line in
+                let cleaned = cleanReadingLine(line)
+                guard cleaned.filter({ $0.isLetter }).count >= 3 else { return false }
+                let key = ReadingTranslationCache.key(cleaned)
+                if bookControlLabels.contains(key) { return false }
+                let words = Set(key.split(separator: " ").map(String.init))
+                return !(words.isEmpty || words.isSubset(of: controlWords))
+            }
+            guard !lines.isEmpty else { return nil }
+            return ScreenOCR.Block(text: lines.joined(separator: "\n"), bounds: block.bounds)
+        }
     }
 
     static func overlap(_ a: Set<String>, _ b: Set<String>) -> Double {
@@ -212,7 +267,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private var captureStartButton: NSButton?
     private var fileStartButton: NSButton?
     private var subtitleToggle: NSButton?
-    private var subtitlesEnabled = true
+    private var subtitlesEnabled = UserDefaults.standard.object(forKey: "subtitlesEnabled") == nil
+        || UserDefaults.standard.bool(forKey: "subtitlesEnabled")
+    /// Note 0232: one switch for every overlay (subtitles, prompt chips,
+    /// reading display and the book view, automatic ones included).
+    /// Kept across launches; on by default.
+    private var overlayEnabled = UserDefaults.standard.object(forKey: "overlayEnabled") == nil
+        || UserDefaults.standard.bool(forKey: "overlayEnabled")
+    private var overlayToggle: NSButton?
+    /// Overlays appear only with the master switch AND "字幕を表示" on;
+    /// the automatic reads and prompt scans follow the same switch.
+    private var overlaysActive: Bool { overlayEnabled && subtitlesEnabled }
     private var snapshotButton: NSButton?
     private var snapshotStatus: NSTextField?
     private var readingButton: NSButton?
@@ -599,6 +664,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         capture.readingPanelProvider = { [weak self] in
             guard let self, !self.recordingMuteForRecording() else { return [] }
             return ReadingPanel.blocksForRecording()
+        }
+        capture.bookProvider = { [weak self] in
+            guard let self, !self.recordingMuteForRecording() else { return [] }
+            return BookReaderWindow.blocksForRecording()
         }
         logger.record("input_selected", fields: ["kind": "capture",
                                                  "device": capture.deviceName])
@@ -1078,7 +1147,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
                                            fields: ["kind": "polite_form",
                                                     "translation": translation])
                     }
-                    if self.subtitlesEnabled {
+                    if self.overlaysActive {
                         self.overlay?.show(translation, above: job.top, videoSize: job.videoSize)
                         self.noteSubtitleShown(translation)
                         // Counted only when actually shown, by the
@@ -1102,6 +1171,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
                     // the panel still holds the text).
                     if self.readingOverlayShown {
                         self.readingOverlay?.orderOut(nil)
+                        self.bookReader?.orderOut(nil)
                         self.readingOverlayShown = false
                     }
                     self.logger.record("displayed", id: job.id, seconds: job.seconds,
@@ -1171,7 +1241,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
                         self.enqueueTranslationJob(retry, atFront: job.attempt < 2)
                     } else {
                         self.failedLines += job.lineCount
-                        if self.isOnScreen(job), self.subtitlesEnabled {
+                        if self.isOnScreen(job), self.overlaysActive {
                             self.overlay?.show("（英語のまま）" + job.text,
                                                above: job.top, videoSize: job.videoSize)
                             self.logger.record("translation_shown_untranslated", id: job.id,
@@ -1562,8 +1632,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
         let toggle = NSButton(checkboxWithTitle: "字幕を表示", target: self,
                               action: #selector(toggleSubtitles))
-        toggle.state = .on
+        toggle.state = subtitlesEnabled ? .on : .off
         subtitleToggle = toggle
+        let masterToggle = NSButton(checkboxWithTitle: "翻訳の表示（字幕・チップ・読む表示）をオンにする",
+                                    target: self, action: #selector(toggleOverlay))
+        masterToggle.state = overlayEnabled ? .on : .off
+        overlayToggle = masterToggle
 
         let snapButton = NSButton(title: "表示中を画像で保存", target: self,
                                   action: #selector(saveSnapshot))
@@ -1601,7 +1675,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
         var views: [NSView] = [header,
                                NSBox(), heading("入力"), inputRow, status,
-                               NSBox(), heading("字幕と翻訳"), toggle, snapRow, collectToggle, collectStatus,
+                               NSBox(), heading("字幕と翻訳"), masterToggle, toggle, snapRow, collectToggle, collectStatus,
                                NSBox(), heading("読むモード（画面全体の文字）"), readingRow, readingCaption,
                                NSBox(), heading("録画（キャプチャ入力のとき）")]
         views += buildRecordControls()
@@ -1657,10 +1731,30 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
     @objc private func toggleSubtitles() {
         subtitlesEnabled = subtitleToggle?.state == .on
-        if !subtitlesEnabled {
-            overlay?.clear()
-            noteSubtitleCleared()
-            overlay?.orderOut(nil)
+        UserDefaults.standard.set(subtitlesEnabled, forKey: "subtitlesEnabled")
+        if !overlaysActive { hideAllOverlays(reason: "subtitles_off") }
+    }
+
+    @objc private func toggleOverlay() {
+        overlayEnabled = overlayToggle?.state == .on
+        UserDefaults.standard.set(overlayEnabled, forKey: "overlayEnabled")
+        logger.record("overlay_switch", fields: ["on": overlayEnabled])
+        if !overlaysActive { hideAllOverlays(reason: "overlay_off") }
+    }
+
+    /// Everything off the screen at once (note 0232).
+    private func hideAllOverlays(reason: String) {
+        overlay?.clear()
+        noteSubtitleCleared()
+        overlay?.orderOut(nil)
+        if readingOverlayShown || readingPanelAutoShown { clearReadingDisplay(reason: reason) }
+        readingPanel?.orderOut(nil)
+        readingOverlay?.orderOut(nil)
+        bookReader?.orderOut(nil)
+        if instructionOverlayShown {
+            instructionOverlay?.orderOut(nil)
+            instructionOverlayShown = false
+            instructionShownText = ""
         }
     }
 
@@ -1699,7 +1793,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         if appendCorpus(text: text, confidence: confidence) {
             collectedLines += text.components(separatedBy: "\n").count
         }
-        if subtitlesEnabled {
+        if overlaysActive {
             overlay?.show(text, above: top, videoSize: videoSize)
             noteSubtitleShown(text)
         }
@@ -2021,6 +2115,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
 
     private func maybeAutoRead() {
+        // Note 0232: the automatic read follows the overlay switch and
+        // "字幕を表示"; with either off it does not even scan.
+        guard overlaysActive else { return }
         // Watchdog: a translation task that never finishes would wedge
         // autoReadBusy forever and freeze whatever chips are on screen.
         if autoReadBusy, let since = autoReadBusySince,
@@ -2097,9 +2194,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
                 // screen every 4 s and was retranslated and redrawn
                 // 30+ times. If the readable texts overlap what is on
                 // display by 85 % or more, only the timestamps move.
-                let texts = Self.readingTextSet(blocks)
+                // Jaccard, not overlap-with-the-smaller-set, and without the
+                // book's own control labels: right after a page turn the
+                // scan held a few blocks, mostly CLOSE / NEXT PAGE / SCROLL
+                // shared by every page, so the new page scored 100 % "the
+                // same" and the old page's translation stayed (note 0227,
+                // "one page behind").
+                let texts = Self.readingTextSet(blocks).subtracting(Self.bookControlLabels)
                 if self.autoReadOverlayShown || self.readingPanelAutoShown,
-                   Self.overlap(texts, self.autoReadShownTexts) >= 0.75 {
+                   Self.jaccard(texts, self.autoReadShownTexts) >= 0.75 {
                     self.lastAutoReadFingerprint = fingerprint
                     self.lastReadingValidationAt = Date()
                     self.autoReadBusy = false
@@ -2118,11 +2221,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
                     // review P1-04 note: manage OCR time and
                     // translation time separately).
                     self.autoReadBusySince = Date()
+                    // A book or magazine page gets the reading view on the
+                    // right half instead of chips and the side panel
+                    // (note 0227), without the game's control labels.
+                    let bookMode = Self.isBookScreen(blocks)
+                    let readBlocks = bookMode ? Self.bookContentBlocks(blocks) : blocks
+                    if bookMode {
+                        if self.bookReader == nil { self.bookReader = BookReaderWindow() }
+                        if let preview = self.preview {
+                            self.bookReader?.align(to: preview.contentRect(forFrameRect: preview.frame))
+                        }
+                        self.bookReader?.beginPage(expectedBlocks: readBlocks.count)
+                        self.readingPanel?.orderOut(nil)
+                        self.readingOverlay?.orderOut(nil)
+                        self.logger.record("book_view_started", fields: ["blocks": readBlocks.count])
+                    }
                     self.autoReadTask = Task { [weak self] in
                         guard let self else { return }
                         var results: [(source: String, translation: String, bounds: CGRect)] = []
                         var abandoned = false
-                        for block in blocks {
+                        for block in readBlocks {
                             if Task.isCancelled { return }
                             // Dialogue outranks reading: while this
                             // screen was being read, a subtitle may
@@ -2141,6 +2259,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
                                                                                priority: .autoReading)
                             results.append((source: block.text, translation: translation,
                                             bounds: block.bounds))
+                            if bookMode {
+                                let source = block.text
+                                DispatchQueue.main.async {
+                                    guard self.autoReadGeneration == autoGeneration else { return }
+                                    self.bookReader?.append(translation: translation, source: source)
+                                }
+                            }
                         }
                         DispatchQueue.main.async {
                             // A completion from a previous input
@@ -2170,12 +2295,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
                             // (The request generation was already
                             // verified at the top of this completion,
                             // before any state was touched.)
-                            if self.readingPanel == nil { self.readingPanel = ReadingPanel() }
-                            self.readingPanel?.show(blocks: results)
-                            self.readingPanelAutoShown = true
-                            self.readingOverlay?.show(blocks: Self.chipBlocks(results, logger: self.logger),
-                                                      videoSize: CGSize(width: CGFloat(frame.width),
-                                                                        height: CGFloat(frame.height)))
+                            if bookMode {
+                                self.bookReader?.finishPage()
+                                self.logger.record("book_view_finished",
+                                                   fields: ["blocks": results.count])
+                            } else if !Self.worthShowing(results) {
+                                // Only scraps or single names (the PS5
+                                // settings screen gave a panel reading
+                                // 「アリステ」, note 0232): nothing shown.
+                                self.logger.record("reading_auto_suppressed_fragments",
+                                                   fields: ["blocks": results.count])
+                                return
+                            } else {
+                                self.bookReader?.orderOut(nil)
+                                if self.readingPanel == nil { self.readingPanel = ReadingPanel() }
+                                self.readingPanel?.show(blocks: results)
+                                self.readingPanelAutoShown = true
+                                self.readingOverlay?.show(blocks: Self.chipBlocks(results, logger: self.logger),
+                                                          videoSize: CGSize(width: CGFloat(frame.width),
+                                                                            height: CGFloat(frame.height)))
+                            }
                             self.readingOverlayShown = true
                             self.autoReadOverlayShown = true
                             self.autoReadShownFingerprint = fingerprint
@@ -2228,6 +2367,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
                         self.readingPanel?.orderOut(nil)
                         self.readingPanelAutoShown = false
                         self.readingOverlay?.orderOut(nil)
+                        self.bookReader?.orderOut(nil)
                         self.readingOverlayShown = false
                         self.autoReadOverlayShown = false
                         self.autoReadShownFingerprint = ""
@@ -2256,6 +2396,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     /// original; when the prompt leaves the screen, the chip leaves
     /// with it.
     private func scanForInstruction() {
+        // Note 0232: no prompt chips (and no scan) with the overlays off.
+        guard overlaysActive else { return }
         // Watchdog: a wedged scan would leave instructionBusy set
         // forever, silently stopping prompt translation AND the
         // reading-chip revalidation that rides this scan — one way
@@ -2691,6 +2833,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         }
         if readingOverlayShown {
             readingOverlay?.orderOut(nil)
+            bookReader?.orderOut(nil)
             readingOverlayShown = false
             autoReadOverlayShown = false
         }
@@ -2780,6 +2923,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             }
             if readingOverlayShown {
                 readingOverlay?.orderOut(nil)
+                bookReader?.orderOut(nil)
                 readingOverlayShown = false
                 autoReadOverlayShown = false
             }
@@ -3655,7 +3799,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
 
     private func subtitleTextForRecording() -> String {
-        guard subtitlesEnabled else { return "" }
+        guard overlaysActive else { return "" }
         subtitleTextLock.lock()
         defer { subtitleTextLock.unlock() }
         return displayedSubtitleText
@@ -4129,6 +4273,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private func alignOverlay() {
         guard let preview, let overlay, !preview.isMiniaturized else { return }
         let contentRect = preview.contentRect(forFrameRect: preview.frame)
+        if let bookReader, bookReader.isVisible {
+            bookReader.align(to: contentRect)
+            bookReader.orderFrontRegardless()
+        }
         if let readingOverlay, readingOverlayShown {
             readingOverlay.setFrame(contentRect, display: true)
             readingOverlay.orderFrontRegardless()

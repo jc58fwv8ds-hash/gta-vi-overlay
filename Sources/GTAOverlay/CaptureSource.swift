@@ -68,6 +68,9 @@ final class CaptureSource: NSObject, InputSource, AVCaptureVideoDataOutputSample
     /// The reading panel's blocks while it is on screen ([] otherwise);
     /// burned into the right side of recorded frames (note 0140).
     var readingPanelProvider: (() -> [(translation: String, source: String)])?
+    /// The book view's translations while it is up (note 0227); burned
+    /// into the right half of the frame, taking the panel's place.
+    var bookProvider: (() -> [(translation: String, source: String)])?
     private var burnInPanelCache: (key: String, image: CIImage, width: Int, height: Int)?
     /// Frames that carried a burned-in subtitle this
     /// recording. Written on the frame queue, reset when a
@@ -1030,9 +1033,11 @@ final class CaptureSource: NSObject, InputSource, AVCaptureVideoDataOutputSample
         // second frame on, burning is unchanged.
         if recorder.isRecording, recorder.isSessionStarted {
             let text = subtitleTextProvider?() ?? ""
-            let panel = readingPanelProvider?() ?? []
-            if !text.isEmpty || !panel.isEmpty,
-               let burned = burnSubtitle(text: text, panel: panel, into: sampleBuffer) {
+            let book = bookProvider?() ?? []
+            let panel = book.isEmpty ? (readingPanelProvider?() ?? []) : []
+            if !text.isEmpty || !panel.isEmpty || !book.isEmpty,
+               let burned = burnSubtitle(text: text, panel: book.isEmpty ? panel : book,
+                                         book: !book.isEmpty, into: sampleBuffer) {
                 videoSample = burned
                 noteBurnedFrame()
             }
@@ -1417,6 +1422,7 @@ final class CaptureSource: NSObject, InputSource, AVCaptureVideoDataOutputSample
     /// cost is one CI composite and one render.
     private func burnSubtitle(text: String,
                               panel: [(translation: String, source: String)] = [],
+                              book: Bool = false,
                               into sample: CMSampleBuffer) -> CMSampleBuffer? {
         guard let source = CMSampleBufferGetImageBuffer(sample) else { return nil }
         let width = CVPixelBufferGetWidth(source)
@@ -1424,14 +1430,14 @@ final class CaptureSource: NSObject, InputSource, AVCaptureVideoDataOutputSample
         guard width > 0, height > 0 else { return nil }
         var composed = CIImage(cvPixelBuffer: source)
         if !panel.isEmpty {
-            let key = panel.map { $0.translation + "\u{1}" + $0.source }.joined(separator: "\u{2}")
+            let key = (book ? "book\u{3}" : "") + panel.map { $0.translation + "\u{1}" + $0.source }.joined(separator: "\u{2}")
             let panelImage: CIImage
             if let cache = burnInPanelCache, cache.key == key,
                cache.width == width, cache.height == height {
                 panelImage = cache.image
             } else {
                 guard let rendered = Self.renderReadingPanel(panel, frameWidth: width,
-                                                             frameHeight: height) else { return nil }
+                                                             frameHeight: height, book: book) else { return nil }
                 panelImage = rendered
                 burnInPanelCache = (key, rendered, width, height)
             }
@@ -1507,23 +1513,25 @@ final class CaptureSource: NSObject, InputSource, AVCaptureVideoDataOutputSample
     /// white over the source in grey, in the panel's screen order; what
     /// does not fit ends with "…".
     static func renderReadingPanel(_ blocks: [(translation: String, source: String)],
-                                   frameWidth: Int, frameHeight: Int) -> CIImage? {
+                                   frameWidth: Int, frameHeight: Int, book: Bool = false) -> CIImage? {
         let width = CGFloat(frameWidth), height = CGFloat(frameHeight)
         // Above the burned subtitle plate (bottom 5.5-15 % of the frame),
-        // which a long line would otherwise overlap.
-        let column = NSRect(x: width * 0.69, y: height * 0.19,
-                            width: width * 0.30, height: height * 0.75)
-        let translationFont = NSFont.systemFont(ofSize: height * 0.019, weight: .semibold)
+        // which a long line would otherwise overlap. The book view (note
+        // 0227) takes the right half with reading-size text.
+        let column = book
+            ? NSRect(x: width * 0.505, y: height * 0.19, width: width * 0.485, height: height * 0.78)
+            : NSRect(x: width * 0.69, y: height * 0.19, width: width * 0.30, height: height * 0.75)
+        let translationFont = NSFont.systemFont(ofSize: height * (book ? 0.024 : 0.019), weight: .semibold)
         let sourceFont = NSFont.systemFont(ofSize: height * 0.014)
         let inner = column.insetBy(dx: 14, dy: 12)
         let header = NSAttributedString(
-            string: "読むモード\n",
+            string: book ? "読書表示\n" : "読むモード\n",
             attributes: [.font: NSFont.systemFont(ofSize: height * 0.016, weight: .bold),
                          .foregroundColor: NSColor(calibratedWhite: 0.75, alpha: 1)])
         // A full page (more than eight blocks) is burned as translations
         // only: with the source lines the recorded panel showed a few
         // blocks and "…ほか 16 件" (note 0213).
-        let compact = blocks.count > 8
+        let compact = book || blocks.count > 8
         func entry(_ block: (translation: String, source: String), first: Bool) -> NSAttributedString {
             let piece = NSMutableAttributedString()
             if !first { piece.append(NSAttributedString(string: compact ? "" : "\n")) }

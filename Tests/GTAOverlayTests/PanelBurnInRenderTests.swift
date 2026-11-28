@@ -17,7 +17,9 @@ final class PanelBurnInRenderTests: XCTestCase {
             ("ノーラン・クロケットが朝のトレーニングで君を鍛える", "Nolan Crockett jacks you with his early workout"),
         ]
         for index in 0..<30 { blocks.append(("行 \(index)", "Line \(index)")) }
-        let panel = try XCTUnwrap(CaptureSource.renderReadingPanel(blocks, frameWidth: 1920, frameHeight: 1080))
+        let book = ProcessInfo.processInfo.environment["GTA_BURN_BOOK"] == "1"
+        let panel = try XCTUnwrap(CaptureSource.renderReadingPanel(blocks, frameWidth: 1920, frameHeight: 1080,
+                                                                   book: book))
         let frame = CIImage(color: CIColor(red: 0.3, green: 0.4, blue: 0.5))
             .cropped(to: CGRect(x: 0, y: 0, width: 1920, height: 1080))
         let plate = try XCTUnwrap(CaptureSource.renderSubtitlePlate(

@@ -610,7 +610,10 @@ final class PlamoTranslator {
             // Note 0213 (phone): a text with the subject dropped is the
             // sender's own action ("(I) left your pay…"), not an order.
             ["role": "user", "content": "Left your pay for those packages in your mailbox."],
-            ["role": "assistant", "content": "荷物代は郵便受けに置いといたぞ。"]
+            ["role": "assistant", "content": "荷物代は郵便受けに置いといたぞ。"],
+            // Note 0215: encouragement, not an errand (「買ってきてくれ。」).
+            ["role": "user", "content": "Go get 'em!"],
+            ["role": "assistant", "content": "やっちまえ！"]
         ]
 
     /// Note 0109: the model sometimes answers a line with one of the

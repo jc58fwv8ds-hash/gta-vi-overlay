@@ -234,4 +234,24 @@ final class ReadingCleanupTests: XCTestCase {
         XCTAssertEqual(AppDelegate.stripSubtitleNoise("[glass shatters]\nJason: Get down!").kept, ["Jason: Get down!"])
         XCTAssertEqual(AppDelegate.stripSubtitleNoise("Lucia: Move! [gunshots]").kept, ["Lucia: Move!"])
     }
+
+    /// Notes 0215 / 0227 / 0232.
+    func testNotes0215And0227() {
+        XCTAssertEqual(AppDelegate.translateButtonRow(
+            AppDelegate.cleanReadingLine("STOW LONGARMS • TAKE AMMO PACK (0/3) & TAKE EXPLOSIVES PACK (0/3) O")),
+            "長物をしまう • 弾薬パックを取る (0/3) & 爆発物パックを取る (0/3)")
+        XCTAssertEqual(AppDelegate.lookupTermForTest(AppDelegate.cleanReadingLine("• O THROB PROTEIN BAR")),
+                       "THROB プロテインバー")
+        let page = [ScreenOCR.Block(text: "MORNING GLORY", bounds: .zero),
+                    ScreenOCR.Block(text: "Nolan Crockett jacks you with his early workout", bounds: .zero),
+                    ScreenOCR.Block(text: "CLOSE\nNEXT PAGE", bounds: .zero),
+                    ScreenOCR.Block(text: "SCROLL • HIDE TEXT • PUT BACK O", bounds: .zero),
+                    ScreenOCR.Block(text: "$569", bounds: .zero)]
+        XCTAssertTrue(AppDelegate.isBookScreen(page))
+        XCTAssertEqual(AppDelegate.bookContentBlocks(page).map(\.text),
+                       ["MORNING GLORY", "Nolan Crockett jacks you with his early workout"])
+        XCTAssertFalse(AppDelegate.isBookScreen([ScreenOCR.Block(text: "SETTINGS\nBACK", bounds: .zero)]))
+        XCTAssertFalse(AppDelegate.worthShowing([(source: "Alliste", translation: "アリステ", bounds: .zero)]))
+        XCTAssertTrue(AppDelegate.worthShowing([(source: "Hold to quickly view nearby tasks", translation: "長押しで…", bounds: .zero)]))
+    }
 }
