@@ -272,4 +272,31 @@ final class ReadingCleanupTests: XCTestCase {
         XCTAssertTrue(t.recentlyFailed("l dynamix  fitness"))
         XCTAssertFalse(t.recentlyFailed("..."))
     }
+
+    /// Note 0733 (misuzu layout).
+    func testMisuzuLayoutRules() {
+        XCTAssertEqual(ReadingLayout.panelLine(source: "Cal\nKeep it down. 10 more minutes.",
+                                               translation: "カル\n控えめに。あと10分。"),
+                       "カル：控えめに。あと10分。")
+        XCTAssertEqual(ReadingLayout.panelLine(source: "Keep it down.\nTen more minutes.",
+                                               translation: "静かに。\nあと10分。"),
+                       "静かに。 あと10分。")
+        XCTAssertTrue(ReadingLayout.looksLikeName("Lucia (Yolanda's phone)"))
+        XCTAssertFalse(ReadingLayout.looksLikeName("Sorry Shirley we'll keep it down."))
+        let sns = ["Comments", "@fitnesswithkevin\nFUCK YEAH!!", "@ALPHABOLIC_OFFICIAL\nYou guys, please calm down."]
+        XCTAssertEqual(AppDelegate.readingLayoutKind(sns), .snsChips)
+        XCTAssertEqual(AppDelegate.readingLayoutKind(["Messages", "Cal\nKeep it down."]), .messagesPanel)
+        XCTAssertEqual(AppDelegate.readingLayoutKind(["Donnie\nWe hate it.", "Cal\nKeep it down."]), .messagesPanel)
+        XCTAssertEqual(AppDelegate.readingLayoutKind(["SETTINGS", "Audio and Display options"]), .panelAndChips)
+        XCTAssertEqual(ReadingLayout.withoutHandles("@mikey_fits\n筋肉こそ正義！！"), "筋肉こそ正義！！")
+        // A full page fits the two columns at a reading size, nothing cut.
+        let layout = ReadingLayout.bookLayout(paragraphs: PanelBurnInRenderTests.bookPage, pending: false,
+                                              box: NSSize(width: 1830, height: 1004), growRight: false)
+        XCTAssertTrue(layout.fits)
+        XCTAssertGreaterThanOrEqual(layout.fontSize, 22)
+        // A page too long even at the floor size runs on (window scrolls).
+        let long = ReadingLayout.bookLayout(paragraphs: Array(repeating: PanelBurnInRenderTests.bookPage, count: 8).flatMap { $0 },
+                                            pending: true, box: NSSize(width: 900, height: 500), growRight: true)
+        XCTAssertGreaterThan(long.neededHeight, 500)
+    }
 }

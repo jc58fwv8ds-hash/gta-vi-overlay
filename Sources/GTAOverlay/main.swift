@@ -2063,11 +2063,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
                         self.readingButton?.isEnabled = true
                         self.readingStatus?.stringValue = "\(results.count)件のテキストを訳しました"
                         self.logger.record("reading_displayed", fields: ["blocks": results.count])
-                        if self.readingPanel == nil { self.readingPanel = ReadingPanel() }
-                        self.readingPanel?.show(blocks: results)
-                        self.readingOverlay?.show(blocks: Self.chipBlocks(results, logger: self.logger),
-                                                  videoSize: CGSize(width: CGFloat(frame.width),
-                                                                    height: CGFloat(frame.height)))
+                        self.presentReading(results, videoSize: CGSize(width: CGFloat(frame.width),
+                                                                       height: CGFloat(frame.height)))
                         self.readingOverlayShown = true
                         self.lastReadingValidationAt = Date()
                         self.readingShownFingerprint = Self.screenFingerprint(blocks)
@@ -2221,9 +2218,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
                     // review P1-04 note: manage OCR time and
                     // translation time separately).
                     self.autoReadBusySince = Date()
-                    // A book or magazine page gets the reading view on the
-                    // right half instead of chips and the side panel
-                    // (note 0227), without the game's control labels.
+                    // A book or magazine page gets the two-column reading
+                    // view over the picture instead of chips and the panel
+                    // (notes 0227 / 0733), without the game's control labels.
                     let bookMode = Self.isBookScreen(blocks)
                     let readBlocks = bookMode ? Self.bookContentBlocks(blocks) : blocks
                     if bookMode {
@@ -2308,12 +2305,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
                                 return
                             } else {
                                 self.bookReader?.orderOut(nil)
-                                if self.readingPanel == nil { self.readingPanel = ReadingPanel() }
-                                self.readingPanel?.show(blocks: results)
+                                self.presentReading(results, videoSize: CGSize(width: CGFloat(frame.width),
+                                                                               height: CGFloat(frame.height)))
                                 self.readingPanelAutoShown = true
-                                self.readingOverlay?.show(blocks: Self.chipBlocks(results, logger: self.logger),
-                                                          videoSize: CGSize(width: CGFloat(frame.width),
-                                                                            height: CGFloat(frame.height)))
                             }
                             self.readingOverlayShown = true
                             self.autoReadOverlayShown = true
@@ -3237,6 +3231,37 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     /// could not avoid the text and covered it and each other, and the
     /// side panel lists the page anyway. Heading scraps ("TH HIS",
     /// "NG") get no chip either.
+    /// Note 0733 (misuzu layout): a comment feed gets a chip on each
+    /// comment and no panel; a message screen gets the right-hand list
+    /// only; anything else gets the list and the chips, as before.
+    enum ReadingLayoutKind: String { case snsChips = "sns_chips", messagesPanel = "messages_panel",
+                                          panelAndChips = "panel_and_chips" }
+    static func readingLayoutKind(_ sources: [String]) -> ReadingLayoutKind {
+        if ReadingLayout.isSNSScreen(sources) { return .snsChips }
+        if ReadingLayout.isMessageScreen(sources) { return .messagesPanel }
+        return .panelAndChips
+    }
+
+    private func presentReading(_ results: [(source: String, translation: String, bounds: CGRect)],
+                                videoSize: CGSize) {
+        let kind = Self.readingLayoutKind(results.map(\.source))
+        switch kind {
+        case .snsChips:
+            readingPanel?.orderOut(nil)
+            let chips = Self.chipBlocks(results, logger: logger).map {
+                (source: $0.source, translation: ReadingLayout.withoutHandles($0.translation), bounds: $0.bounds)
+            }
+            readingOverlay?.show(blocks: chips, videoSize: videoSize)
+        case .messagesPanel, .panelAndChips:
+            if readingPanel == nil { readingPanel = ReadingPanel() }
+            if let preview { readingPanel?.align(to: preview.contentRect(forFrameRect: preview.frame)) }
+            readingPanel?.show(blocks: results)
+            readingOverlay?.show(blocks: kind == .messagesPanel ? [] : Self.chipBlocks(results, logger: logger),
+                                 videoSize: videoSize)
+        }
+        logger.record("reading_layout", fields: ["kind": kind.rawValue, "blocks": results.count])
+    }
+
     static func chipBlocks(_ results: [(source: String, translation: String, bounds: CGRect)],
                            logger: DiagnosticLogger?) -> [(source: String, translation: String, bounds: CGRect)] {
         if results.count >= 15 {
@@ -4273,6 +4298,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private func alignOverlay() {
         guard let preview, let overlay, !preview.isMiniaturized else { return }
         let contentRect = preview.contentRect(forFrameRect: preview.frame)
+        if let readingPanel, readingPanel.isVisible {
+            readingPanel.align(to: contentRect)
+            readingPanel.orderFrontRegardless()
+        }
         if let bookReader, bookReader.isVisible {
             bookReader.align(to: contentRect)
             bookReader.orderFrontRegardless()

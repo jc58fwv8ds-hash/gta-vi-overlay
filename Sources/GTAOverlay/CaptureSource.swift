@@ -1523,71 +1523,61 @@ final class CaptureSource: NSObject, InputSource, AVCaptureVideoDataOutputSample
         return CIImage(bitmapImageRep: rep)
     }
 
-    /// The reading panel as burned into a recording (note 0140): a
-    /// translucent column on the right 30 % of the frame, translation in
-    /// white over the source in grey, in the panel's screen order; what
-    /// does not fit ends with "…".
+    /// The reading displays as burned into a recording (notes 0140 /
+    /// 0733): drawn by the same layout code as the windows on screen.
+    /// - book: the two-column box over nearly the whole frame; a last
+    ///   entry with empty translation and source means "still
+    ///   translating" (header notes on). The type shrinks to fit; at
+    ///   the floor size what does not fit is cut at the box edge.
+    /// - otherwise: the right-hand list, one truncated line per entry
+    ///   (the entries are the panel's display lines). It shrinks to fit;
+    ///   past the floor size the list ends with 「…ほか N 件」.
     static func renderReadingPanel(_ blocks: [(translation: String, source: String)],
                                    frameWidth: Int, frameHeight: Int, book: Bool = false) -> CIImage? {
         let width = CGFloat(frameWidth), height = CGFloat(frameHeight)
-        // Above the burned subtitle plate (bottom 5.5-15 % of the frame),
-        // which a long line would otherwise overlap. The book view (note
-        // 0227) takes the right half with reading-size text.
-        let column = book
-            ? NSRect(x: width * 0.505, y: height * 0.19, width: width * 0.485, height: height * 0.78)
-            : NSRect(x: width * 0.69, y: height * 0.19, width: width * 0.30, height: height * 0.75)
-        let translationFont = NSFont.systemFont(ofSize: height * (book ? 0.024 : 0.019), weight: .semibold)
-        let sourceFont = NSFont.systemFont(ofSize: height * 0.014)
-        let inner = column.insetBy(dx: 14, dy: 12)
-        let header = NSAttributedString(
-            string: book ? "読書表示\n" : "読むモード\n",
-            attributes: [.font: NSFont.systemFont(ofSize: height * 0.016, weight: .bold),
-                         .foregroundColor: NSColor(calibratedWhite: 0.75, alpha: 1)])
-        // A full page (more than eight blocks) is burned as translations
-        // only: with the source lines the recorded panel showed a few
-        // blocks and "…ほか 16 件" (note 0213).
-        let compact = book || blocks.count > 8
-        func entry(_ block: (translation: String, source: String), first: Bool) -> NSAttributedString {
-            let piece = NSMutableAttributedString()
-            if !first { piece.append(NSAttributedString(string: compact ? "" : "\n")) }
-            piece.append(NSAttributedString(string: block.translation + "\n",
-                                            attributes: [.font: translationFont,
-                                                         .foregroundColor: NSColor.white]))
-            if !compact {
-                piece.append(NSAttributedString(string: block.source + "\n",
-                                                attributes: [.font: sourceFont,
-                                                             .foregroundColor: NSColor(calibratedWhite: 0.7, alpha: 1)]))
+        let frame = NSRect(x: 0, y: 0, width: width, height: height)
+        if book {
+            let pending = blocks.last.map { $0.translation.isEmpty && $0.source.isEmpty } ?? false
+            let paragraphs = blocks.map(\.translation).filter { !$0.isEmpty }
+            let box = ReadingLayout.bookBox(in: frame)
+            let layout = ReadingLayout.bookLayout(paragraphs: paragraphs, pending: pending,
+                                                  box: box.size, growRight: false)
+            return renderCanvas(width: frameWidth, height: frameHeight) {
+                ReadingLayout.background.setFill()
+                NSBezierPath(roundedRect: box, xRadius: 12, yRadius: 12).fill()
+                ReadingLayout.drawFlipped(canvasHeight: height) {
+                    // Flipped: the box's top-left is (minX, height - maxY).
+                    layout.draw(at: NSPoint(x: box.minX, y: height - box.maxY), boxSize: box.size)
+                }
             }
-            return piece
         }
-        func heightOf(_ text: NSAttributedString) -> CGFloat {
-            text.boundingRect(with: CGSize(width: inner.width, height: .greatestFiniteMagnitude),
-                              options: [.usesLineFragmentOrigin, .usesFontLeading]).height
+        var lines = blocks.map(\.translation).filter { !$0.isEmpty }
+        // Above the burned subtitle plate (bottom 5.5-15 % of the frame).
+        let area = NSRect(x: 0, y: height * 0.17, width: width, height: height * 0.83)
+        var font = ReadingLayout.panelFontSize(for: frame)
+        let floor = max(11, height * 0.018)
+        func box(for count: Int, _ font: CGFloat) -> NSRect {
+            ReadingLayout.panelBox(in: NSRect(x: 0, y: area.minY, width: width, height: height - area.minY),
+                                   lineCount: count, fontSize: font)
         }
-        // As many whole blocks as fit, then "…ほか N 件" so a cut panel
-        // is visibly cut in the recording.
-        let out = NSMutableAttributedString(attributedString: header)
-        let more: (Int) -> NSAttributedString = { count in
-            NSAttributedString(string: "\n…ほか \(count) 件",
-                               attributes: [.font: translationFont,
-                                            .foregroundColor: NSColor(calibratedWhite: 0.85, alpha: 1)])
+        func needed(_ count: Int, _ font: CGFloat) -> CGFloat {
+            font * 2.6 + font * 1.75 * CGFloat(max(1, count)) + font
         }
-        for (index, block) in blocks.enumerated() {
-            let candidate = NSMutableAttributedString(attributedString: out)
-            candidate.append(entry(block, first: index == 0))
-            let remaining = blocks.count - index - 1
-            let probe = NSMutableAttributedString(attributedString: candidate)
-            if remaining > 0 { probe.append(more(remaining)) }
-            if heightOf(probe) > inner.height {
-                out.append(more(blocks.count - index))
-                break
-            }
-            out.setAttributedString(candidate)
+        let limit = (height - area.minY) * 0.8
+        while needed(lines.count, font) > limit, font - 1 >= floor { font -= 1 }
+        if needed(lines.count, font) > limit {
+            var fit = lines.count
+            while fit > 1, needed(fit + 1, font) > limit { fit -= 1 }
+            let rest = lines.count - fit
+            lines = Array(lines.prefix(fit)) + ["…ほか \(rest) 件"]
         }
+        let panel = box(for: lines.count, font)
+        let text = ReadingLayout.panelText(lines: lines, fontSize: font)
         return renderCanvas(width: frameWidth, height: frameHeight) {
-        NSColor(calibratedWhite: 0, alpha: 0.62).setFill()
-        NSBezierPath(roundedRect: column, xRadius: 12, yRadius: 12).fill()
-        out.draw(with: inner, options: [.usesLineFragmentOrigin, .usesFontLeading, .truncatesLastVisibleLine])
+            ReadingLayout.background.setFill()
+            NSBezierPath(roundedRect: panel, xRadius: 8, yRadius: 8).fill()
+            text.draw(with: panel.insetBy(dx: 12, dy: 10),
+                      options: [.usesLineFragmentOrigin, .usesFontLeading, .truncatesLastVisibleLine])
         }
     }
 

@@ -1,8 +1,7 @@
 import AppKit
 
-/// Side panel for reading mode: lists each on-screen text block with its
-/// translation. Unlike the subtitle overlay this window is meant to be
-/// read at leisure, so it is a normal titled, scrollable window.
+/// Reading-mode list: each on-screen text block's translation, one line
+/// each, in a box over the top right of the picture (note 0733).
 final class ReadingPanel: NSWindow {
     private let textView: NSTextView
 
@@ -27,11 +26,6 @@ final class ReadingPanel: NSWindow {
         mirrorLock.unlock()
     }
 
-    override func makeKeyAndOrderFront(_ sender: Any?) {
-        super.makeKeyAndOrderFront(sender)
-        Self.setMirror(visible: true)
-    }
-
     override func orderFront(_ sender: Any?) {
         super.orderFront(sender)
         Self.setMirror(visible: true)
@@ -47,39 +41,76 @@ final class ReadingPanel: NSWindow {
         Self.setMirror(visible: false)
     }
 
+    /// Note 0733 (the user's design decision; docs/ref-misuzu-phone-messages.jpg):
+    /// no longer a titled side window but a dark translucent box over
+    /// the top right of the picture — a small 「読み物モード」 header,
+    /// then one line per item, 「名前：訳文」 for a message, long lines
+    /// cut with 「…」 at the end. Lines are never dropped: a long list
+    /// scrolls (the box is not click-through for that reason).
+    private let scroll: NSScrollView
+    private var area: NSRect?
+    private var lines: [String] = []
+
     init() {
-        // The text view comes from AppKit's scrollable factory, sized to
-        // the clip view. It used to be built by hand at a fixed 460 pt
-        // inside a scroll view whose visible width is smaller (scroller,
-        // border): the document was wider than the view, the clip view
-        // scrolled sideways, and the first letter of every line was cut
-        // off — "Her address" showed as "ler address" (user photo,
-        // supervisor note 0108).
-        let scroll = NSTextView.scrollableTextView()
+        scroll = NSTextView.scrollableTextView()
         textView = scroll.documentView as! NSTextView
-        super.init(contentRect: NSRect(x: 0, y: 0, width: 460, height: 700),
-                   styleMask: [.titled, .closable, .resizable, .miniaturizable],
+        super.init(contentRect: NSRect(x: 0, y: 0, width: 460, height: 400),
+                   styleMask: [.borderless],
                    backing: .buffered, defer: false)
-        title = "FreeCapture — 読むモード"
+        title = "FreeCapture — 読み物モード"
         isReleasedWhenClosed = false
+        isOpaque = false
+        backgroundColor = .clear
+        hasShadow = false
+        ignoresMouseEvents = false
+        hidesOnDeactivate = false
+        level = .screenSaver
+        collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
+        scroll.drawsBackground = false
         scroll.hasVerticalScroller = true
         scroll.hasHorizontalScroller = false
         scroll.autohidesScrollers = true
+        textView.drawsBackground = false
         textView.isEditable = false
+        textView.isSelectable = false
         textView.isRichText = true
         textView.isHorizontallyResizable = false
         textView.textContainer?.widthTracksTextView = true
-        textView.textContainerInset = NSSize(width: 14, height: 14)
-        contentView = scroll
-        if let visible = NSScreen.main?.visibleFrame {
-            setFrameOrigin(NSPoint(x: visible.maxX - frame.width - 12,
-                                   y: visible.maxY - frame.height - 12))
-        }
+        textView.textContainerInset = NSSize(width: 12, height: 10)
+        let container = NSView()
+        container.wantsLayer = true
+        container.layer?.backgroundColor = ReadingLayout.background.cgColor
+        container.layer?.cornerRadius = 8
+        scroll.translatesAutoresizingMaskIntoConstraints = false
+        container.addSubview(scroll)
+        NSLayoutConstraint.activate([
+            scroll.leadingAnchor.constraint(equalTo: container.leadingAnchor),
+            scroll.trailingAnchor.constraint(equalTo: container.trailingAnchor),
+            scroll.topAnchor.constraint(equalTo: container.topAnchor),
+            scroll.bottomAnchor.constraint(equalTo: container.bottomAnchor),
+        ])
+        contentView = container
+    }
+
+    override var canBecomeKey: Bool { false }
+
+    /// Places the box over the top right of the preview picture.
+    func align(to previewContent: NSRect) {
+        area = previewContent
+        place()
+    }
+
+    private func place() {
+        guard let area else { return }
+        let font = ReadingLayout.panelFontSize(for: area)
+        let box = ReadingLayout.panelBox(in: area, lineCount: lines.count, fontSize: font)
+        if box != frame { setFrame(box, display: true) }
     }
 
     func show(blocks: [(source: String, translation: String, bounds: CGRect)]) {
         setBlocks(blocks)
-        makeKeyAndOrderFront(nil)
+        orderFrontRegardless()
+        Self.setMirror(visible: true)
     }
 
     /// What the panel lists (note 0213, from recorded frames): no failed
@@ -111,40 +142,20 @@ final class ReadingPanel: NSWindow {
     /// Fills the panel without bringing it forward (also used by tests to
     /// render it off screen).
     func setBlocks(_ blocks: [(source: String, translation: String, bounds: CGRect)]) {
-        let out = NSMutableAttributedString()
-        let translationAttributes: [NSAttributedString.Key: Any] = [
-            .font: NSFont.systemFont(ofSize: 15, weight: .medium)
-        ]
-        let sourceAttributes: [NSAttributedString.Key: Any] = [
-            .font: NSFont.systemFont(ofSize: 11),
-            .foregroundColor: NSColor.secondaryLabelColor
-        ]
         // Screen order: top first (Vision y grows upward), then left to
-        // right within a row (note 0108: the phone's first message was
-        // listed near the bottom of the panel).
-        let blocks = Self.panelBlocks(blocks)
-        let ordered = blocks.sorted { a, b in
+        // right within a row (note 0108).
+        let ordered = Self.panelBlocks(blocks).sorted { a, b in
             if abs(a.bounds.maxY - b.bounds.maxY) > 0.015 { return a.bounds.maxY > b.bounds.maxY }
             return a.bounds.minX < b.bounds.minX
         }
-        Self.setMirror(blocks: ordered.map {
-            (translation: $0.translation.isEmpty ? "（翻訳できませんでした）" : $0.translation,
-             source: $0.source)
-        })
-        for (index, block) in ordered.enumerated() {
-            if index > 0 { out.append(NSAttributedString(string: "\n\n")) }
-            // A block whose translation failed stays visible as a
-            // failure (review item 27): silently dropping it made
-            // the panel look complete when it was not.
-            let translationText = block.translation.isEmpty
-                ? "（翻訳できませんでした）" : block.translation
-            out.append(NSAttributedString(string: translationText,
-                                          attributes: translationAttributes))
-            out.append(NSAttributedString(string: "\n"))
-            out.append(NSAttributedString(string: block.source,
-                                          attributes: sourceAttributes))
-        }
-        textView.textStorage?.setAttributedString(out)
+        let shown = ordered.map { (line: ReadingLayout.panelLine(source: $0.source, translation: $0.translation),
+                                   source: $0.source) }
+            .filter { !$0.line.isEmpty }
+        lines = shown.map(\.line)
+        Self.setMirror(blocks: shown.map { (translation: $0.line, source: $0.source) })
+        place()
+        let font = ReadingLayout.panelFontSize(for: area ?? NSRect(x: 0, y: 0, width: 1600, height: 900))
+        textView.textStorage?.setAttributedString(ReadingLayout.panelText(lines: lines, fontSize: font))
         textView.scroll(.zero)
     }
 
