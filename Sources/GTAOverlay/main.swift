@@ -3491,6 +3491,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
 }
 
+// Worker and bench modes (Phase 5W-1) never start AppKit.
+if let index = CommandLine.arguments.firstIndex(of: "--ocr-worker"),
+   index + 1 < CommandLine.arguments.count {
+    runOCRWorker(kind: CommandLine.arguments[index + 1])
+}
+if let index = CommandLine.arguments.firstIndex(of: "--ocr-worker-bench"),
+   index + 1 < CommandLine.arguments.count {
+    let count = index + 2 < CommandLine.arguments.count
+        ? Int(CommandLine.arguments[index + 2]) ?? 40 : 40
+    runOCRWorkerBench(videoPath: CommandLine.arguments[index + 1], frameCount: count)
+}
+
 let app = NSApplication.shared
 let delegate = AppDelegate()
 app.delegate = delegate
