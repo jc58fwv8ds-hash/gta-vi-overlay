@@ -3,7 +3,7 @@
 ## 裏取り（2028ノートと一致）
 - 4EA4465D：20:22:31 id 152「Joey: Mmm! Alright... That's my speed, man.」が最後の表示。20:22:37 screen_ocr_failed（VisionGateError）、20:22:41／20:22:51 subtitle_ocr_stalled（約10秒×2）、20:22:51 vision_wedged で自己再起動、後継 ED1CCC38 が 20:22:52 開始。写真の3行は両セッションのログに無く、喪失を確認。
 - ED1CCC38：20:22:52 開始、capture_start video_auth=3／audio_auth=3。20:25:12 まで検出7／表示7、translation_error 0、ストールなし、ocr_frame 最大空白 1.0秒。復旧後の稼働は健全。
-- Claude は 19:52:38 以降トランスクリプト無更新。2028ノート（Phase 5 着手許可）は未読。HANDOVER.md・review-phases も更新なし。
+- 【20:28 追記：この行は古くなった】Claude は 20:25:17 に2028ノートのポインタを受け、20:27:17 に設計書 docs/ocr-worker-design-2026-11-28.md を書き、HANDOVER.md の残作業リストを更新してコミット cd0a1c7 まで済ませ、監督の確認待ちの状態。5W-0 の着手許可は supervisor-notes-2026-11-28-2029.md に書いた。HANDOVER.md・review-phases の更新なし、という記述も HANDOVER については誤り（20:27:30 に更新済み）。
 
 ## 今窓の訳の質（4EA4465D 20:09:40–20:22:55、検出96／表示96、translation_error 0）
 - 「In Spanish:」直訳が再発4件：id 64／65／70／72（「スペイン語で：来いよ」「スペイン語で：おい、クソ野郎。」など）。

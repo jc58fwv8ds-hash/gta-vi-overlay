@@ -131,7 +131,10 @@ final class CaptureSource: NSObject, InputSource, AVCaptureVideoDataOutputSample
     }
     /// Recoveries since the last completed OCR dispatch.
     private var ocrRecoveriesWithoutCompletion = 0
-    /// True after two recoveries with no completion in
+    /// True after one recovery with no completion since
+    /// (5W-0; it was two before 2026-11-28 (Sat) 20:4x, and the
+    /// second swap never once helped). Original rationale:
+    /// after two recoveries with no completion in
     /// between: the queue and the engine were both replaced
     /// and recognition still does not return, so the wedge
     /// sits below them, in Vision's process-wide capacity
@@ -142,7 +145,7 @@ final class CaptureSource: NSObject, InputSource, AVCaptureVideoDataOutputSample
     /// escalates this to a self-relaunch.
     var subtitleOCRWedgeSuspected: Bool {
         ocrSwapLock.lock(); defer { ocrSwapLock.unlock() }
-        return ocrRecoveriesWithoutCompletion >= 2
+        return ocrRecoveriesWithoutCompletion >= 1
     }
     /// Whether the stall condition holds right now (frames
     /// flowing, no completion for over eight seconds). The
@@ -152,9 +155,18 @@ final class CaptureSource: NSObject, InputSource, AVCaptureVideoDataOutputSample
     /// never complete, so without this they outlive their
     /// screen until the 15-second TTL (user report,
     /// 2026-11-28 (Sat) 16:38).
+    /// Phase 5W-0 (2026-11-28 (Sat) 20:4x): 8 s -> 3 s. Measured
+    /// over every session of the day, completions outside a real
+    /// wedge were never more than 1.27 s apart (44,917 performs,
+    /// max 435 ms), while the 8 s threshold plus a second 10 s
+    /// wait for an engine swap that recovered 0 times out of 6
+    /// made each wedge cost about 19 s of subtitles. The wedge is
+    /// now escalated to a relaunch at the FIRST stall
+    /// (subtitleOCRWedgeSuspected at one recovery).
+    static let subtitleStallSeconds: TimeInterval = 3
     var isSubtitleOCRStalled: Bool {
         guard !stopped, everFlowed(), framesFlowing() else { return false }
-        return Date().timeIntervalSince(lastSubtitleOCRCompletionAt) > 8
+        return Date().timeIntervalSince(lastSubtitleOCRCompletionAt) > Self.subtitleStallSeconds
     }
     /// The queue/engine/generation one dispatch runs with.
     private func ocrDispatchSet() -> (queue: DispatchQueue, engine: SubtitleOCR, generation: Int) {
@@ -351,7 +363,15 @@ final class CaptureSource: NSObject, InputSource, AVCaptureVideoDataOutputSample
     func recoverIfSubtitleOCRStalled() {
         guard !stopped, everFlowed(), framesFlowing() else { return }
         let stalled = Date().timeIntervalSince(lastSubtitleOCRCompletionAt)
-        guard stalled > 8 else { return }
+        guard stalled > Self.subtitleStallSeconds else { return }
+        // At most two swaps per stall streak: each one leaves a
+        // wedged thread behind, and while a recording holds off
+        // the relaunch the check would otherwise swap every few
+        // seconds until the recording ends.
+        ocrSwapLock.lock()
+        let swaps = ocrRecoveriesWithoutCompletion
+        ocrSwapLock.unlock()
+        guard swaps < 2 else { return }
         onDiagnostic?("subtitle_ocr_stalled", ["stalled_seconds": stalled])
         recoverSubtitleOCR()
     }

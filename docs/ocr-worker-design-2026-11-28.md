@@ -75,3 +75,8 @@ subtitle_ocr_stalled が出た6セッションすべてで、交換後に完了�
 
 ## 6. 最初の実装ステップ（監督の確認待ち）
 5W-0 を先に入れる（小さく、効果が大きく、元に戻しやすい）。続けて 5W-1 に着手する。
+
+## 7. 5W-0 反映（2026-11-28（土）20:35）
+- CaptureSource: subtitleStallSeconds=3（isSubtitleOCRStalled と recoverIfSubtitleOCRStalled の両方）。subtitleOCRWedgeSuspected を「交換1回・完了なし」で立てるよう変更し、healthTick は1回目のストール判定と同じ tick で vision_wedged の自己再起動へ進む（録画中の抑止・180秒クールダウンは現行どおり）。交換は1回の詰まりにつき最大2回までに制限（録画中に再起動が抑止されている間、3秒ごとに固まったスレッドを置き去りにし続けないため）。
+- TEST_EXIT=0・BUILD_EXIT=0・VERIFY_EXIT=0。新セッション 58AD10B2（PID 62913、20:35:14開始）、video_auth=3／audio_auth=3、1920×1080、input_ready。
+- 確認方法: 次の詰まりで「最後のOCR完了 → subtitle_ocr_stalled → app_self_relaunch → 後継の最初のOCR」の間隔を測る（目標6秒以内）。あわせて、詰まり以外での stalled（誤検知）が出ていないかを監督チェックで追う。
