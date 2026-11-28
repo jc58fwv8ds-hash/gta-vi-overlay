@@ -220,7 +220,29 @@ func runOCRWorker(kind: String) -> Never {
 /// flight); a request that does not come back within its deadline
 /// kills the worker, and the next request starts a fresh one.
 final class OCRWorkerClient {
-    enum ClientError: Error { case launchFailed(String), timeout, workerDied, badReply }
+    enum ClientError: Error { case launchFailed(String), timeout, workerDied, badReply, budgetExhausted }
+
+    /// Replacement budget (design 3.3): at most `budgetCount`
+    /// replacements in any `budgetWindow` seconds. Past that the
+    /// client refuses to launch again and the caller falls back to the
+    /// in-process path and, ultimately, the app self-relaunch.
+    static let budgetCount = 5
+    static let budgetWindow: TimeInterval = 600
+    private var replacementTimes: [CFAbsoluteTime] = []
+    var budgetExhausted: Bool {
+        lock.lock(); defer { lock.unlock() }
+        return budgetExhaustedLocked()
+    }
+    private func budgetExhaustedLocked() -> Bool {
+        let now = CFAbsoluteTimeGetCurrent()
+        replacementTimes.removeAll { now - $0 > Self.budgetWindow }
+        return replacementTimes.count >= Self.budgetCount
+    }
+    private func noteReplacementLocked(_ reason: String) {
+        restarts += 1
+        replacementTimes.append(CFAbsoluteTimeGetCurrent())
+        onRestart?(kind, reason)
+    }
 
     let kind: String
     private let executableURL: URL
@@ -280,8 +302,9 @@ final class OCRWorkerClient {
     func send(op: OCRWorkerWire.Op, image: CGImage?, timeout: TimeInterval) throws -> [String: Any] {
         lock.lock(); defer { lock.unlock() }
         if process?.isRunning != true {
-            if process != nil { restarts += 1; onRestart?(kind, "died") }
+            if process != nil { noteReplacementLocked("died") }
             killLocked()
+            guard !budgetExhaustedLocked() else { throw ClientError.budgetExhausted }
             try launchLocked()
         }
         nextID &+= 1
@@ -306,7 +329,7 @@ final class OCRWorkerClient {
         frame.append(name)
         frame.append(payload)
         guard let toWorker, OCRWorkerWire.writeAll(toWorker.fileDescriptor, frame) else {
-            restarts += 1; onRestart?(kind, "write_failed"); killLocked()
+            noteReplacementLocked("write_failed"); killLocked()
             throw ClientError.workerDied
         }
         // Wait for the reply with a deadline: poll() on the read end.
@@ -317,7 +340,7 @@ final class OCRWorkerClient {
             let ready = poll(&pfd, 1, remaining)
             if ready > 0 { break }
             if ready < 0, errno == EINTR { continue }
-            restarts += 1; onRestart?(kind, "timeout"); killLocked()
+            noteReplacementLocked("timeout"); killLocked()
             throw ClientError.timeout
         }
         guard let header = OCRWorkerWire.readExactly(fromWorker, 12),
@@ -327,7 +350,7 @@ final class OCRWorkerClient {
                                                    Int(OCRWorkerWire.u32(header, at: 8))),
               let reply = try? JSONSerialization.jsonObject(with: Data(body)) as? [String: Any]
         else {
-            restarts += 1; onRestart?(kind, "bad_reply"); killLocked()
+            noteReplacementLocked("bad_reply"); killLocked()
             throw ClientError.badReply
         }
         return reply
