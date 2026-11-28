@@ -180,6 +180,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private var consecutiveOCRErrors = 0
     private var lastDisplayAt = Date.distantPast
     private var captureAlertShown = false
+    /// Windows closed mid-transition, held for a while (see stopInput).
+    private var retiredWindows: [NSWindow] = []
+    private func retainRetiredWindow(_ window: NSWindow) {
+        retiredWindows.append(window)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 15) { [weak self] in
+            self?.retiredWindows.removeAll { $0 === window }
+        }
+    }
     private var controlWindow: NSWindow?
     private var inputStatusLabel: NSTextField?
     private var captureStartButton: NSButton?
@@ -580,6 +588,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         instructionOverlayShown = false
         if let preview {
             preview.delegate = nil
+            // A window closed in (or on its way out of) full screen
+            // still has an AppKit transition pointing at it: keep
+            // it alive well past that transition.
+            if preview.styleMask.contains(.fullScreen) {
+                retainRetiredWindow(preview)
+            }
             preview.close()
         }
         preview = nil
@@ -630,6 +644,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         preview = NSWindow(contentRect: NSRect(x: 120, y: 120, width: 960, height: 540),
                            styleMask: [.titled, .closable, .miniaturizable, .resizable],
                            backing: .buffered, defer: false)
+        // A programmatic NSWindow releases itself on close() by
+        // default; under ARC that is one release too many. Every
+        // other window here already opts out; the preview did not,
+        // and closing it while it was full screen freed it under
+        // the exit transition, whose completion then messaged the
+        // dead window: the "group B" crashes in
+        // _NSExitFullScreenTransitionController (16:22, 16:32,
+        // 16:37, 18:21:58, 20:43:56) and the over-release in the
+        // autorelease pool drain ("group A", incl. 19:05).
+        preview.isReleasedWhenClosed = false
         preview.title = "FreeCapture — Preparing Vision OCR…"
         preview.contentView = source.contentView
         preview.delegate = self
@@ -775,6 +799,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
                     self.source.resetOCR()
                     self.consecutiveOCRErrors = 0
                 }
+            }
+            // Capture restarts exhausted: twice on 2026-11-28 (Sat)
+            // (18:20, 20:43) a relaunched successor lost its frames
+            // 16 s in, while a fresh process captured normally right
+            // after. Hand over to a fresh process instead of
+            // stopping at a modal alert — unless a recording needs
+            // this process, or one such relaunch already happened in
+            // the last two minutes (no loop); then the alert path.
+            if case CaptureError.restartExhausted = error,
+               !self.recordingMute, !CaptureRecorder.hasAnyUnfinishedRecording,
+               Date().timeIntervalSince1970
+                   - UserDefaults.standard.double(forKey: "lastCaptureRelaunchAt") > 120 {
+                UserDefaults.standard.set(Date().timeIntervalSince1970,
+                                          forKey: "lastCaptureRelaunchAt")
+                self.performSelfRelaunch(reason: "capture_restart_exhausted")
+                return
             }
             if error is CaptureError, !self.captureAlertShown {
                 self.captureAlertShown = true
@@ -2626,8 +2666,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             capture?.stop()
             if let capture {
                 let stopped = DispatchSemaphore(value: 0)
+                let waitStart = CFAbsoluteTimeGetCurrent()
                 capture.whenStopped { stopped.signal() }
-                _ = stopped.wait(timeout: .now() + 5)
+                let confirmed = stopped.wait(timeout: .now() + 5) == .success
+                // Whether the device was really released before the
+                // successor configures it (two successors lost their
+                // frames 16 s in; the handover never recorded this).
+                self.logger.record("app_self_relaunch_capture_stopped",
+                                   fields: ["confirmed": confirmed,
+                                            "wait_ms": (CFAbsoluteTimeGetCurrent() - waitStart) * 1_000])
             }
             translator?.stopForHandover()
             let process = Process()

@@ -107,3 +107,9 @@ subtitle_ocr_stalled が出た6セッションすべてで、交換後に完了�
 - 後継 0D070642 は開始16秒後に映像フレームが止まり（capture_health_stalled ×4、20:43:37〜55）、20:43:56 に EXC_BAD_ACCESS（.ips 204358）。スタックは _NSExitFullScreenTransitionController _doFailedToExitFullScreen → 解放済みオブジェクトへの objc_msgSend で、18:20〜18:21 と同じ「自己再起動 → 後継のキャプチャ喪失 → フルスクリーン終了遷移の失敗でクラッシュ」の連鎖が2回目の再現となった（残作業「グループB」の強い手がかり）。アプリは実装側の再起動（20:44:34）まで約38秒止まっていた。
 - 含意: 5W-0 で自己再起動が起きやすくなった分、この連鎖に当たる機会も増える。ワーカー on の間は字幕の詰まりでは自己再起動しないため、この経路は通りにくくなる。キャプチャ喪失（引き継ぎの重なり）とグループBの修正は優先度を上げるべき。
 - 以後、プレイ中のアプリと並行して Vision を使う計測や重いビルドを回すときは、自己再起動を誘発しうることを前提にする。
+
+## 10. 連鎖（自己再起動 → キャプチャ喪失 → グループBクラッシュ）の修正（2026-11-28（土）20:54 反映、目視待ち）
+- クラッシュの機序（コードで特定）: キャプチャの復旧が尽きる（restartExhausted）→ 全画面のプレビュー上に NSAlert.runModal → フルスクリーン終了の遷移が失敗（_doFailedToExitFullScreen）→ アラート後の stopInput が preview.close()。プレビュー窓だけ isReleasedWhenClosed が既定（true）のままで、ARC 下では close で1回余分に解放され、遷移の完了処理が解放済みの窓にメッセージを送って落ちる。他の窓（オーバーレイ・パネル・操作窓）はすべて false 済みだった。グループB（_NSExitFullScreenTransitionController）とグループA（autorelease pool の過剰解放、19:05 の許可なし起動を含む）の両方がこの1点で説明できる。
+- 修正: ①preview.isReleasedWhenClosed = false。②stopInput で全画面中の窓は閉じた後も15秒間保持（retiredWindows）。③restartExhausted のときはアラートで止めず、新しいプロセスへ自己再起動（reason: capture_restart_exhausted。録画中・未完了録画あり・2分以内に同理由で実施済みならアラート経路）。2件とも、新しいプロセスなら直後に正常に取り込めていたため。④引き継ぎ時に旧プロセスのキャプチャ停止が確認できたかを app_self_relaunch_capture_stopped（confirmed、wait_ms）として記録（キャプチャ喪失の原因切り分け用。7回の自己再起動のうち2回で後継が開始16秒後に映像を失ったが、原因は未特定）。
+- 再現試験は行っていない（全画面の窓を出す試験はプレイ中の画面を覆うため）。判定は次にキャプチャ喪失か入力停止が起きたときのログ（クラッシュの有無、capture_restart_exhausted 後の自己再起動）と、ユーザーの目視で行う。
+- 反映: TEST_EXIT=0・BUILD_EXIT=0・VERIFY_EXIT=0。新セッション 38E7A88F（20:54:02開始、video_auth=3、ワーカー on）。
