@@ -1812,9 +1812,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         toneRow.spacing = 8
 
         let engine = NSPopUpButton(frame: .zero, pullsDown: false)
-        engine.addItems(withTitles: ["Plamo 0.8B（既定）", "Gemma 4 12B（試験・読むモードのみ）"])
-        engine.selectItem(at: prompt.engine == .gemma ? 1 : 0)
-        engine.item(at: 1)?.isEnabled = GemmaEngine.isInstalled
+        engine.addItems(withTitles: ["本・雑誌は Gemma 4 12B、他は Plamo（既定）",
+                                     "Plamo 0.8B のみ",
+                                     "Gemma 4 12B（読むモードすべて・試験）"])
+        engine.selectItem(at: prompt.engine == .bookGemma ? 0 : prompt.engine == .plamo ? 1 : 2)
+        engine.item(at: 2)?.isEnabled = GemmaEngine.isInstalled
         engine.autoenablesItems = false
         engine.target = self
         engine.action = #selector(changeEngine)
@@ -1851,7 +1853,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
 
     @objc private func changeEngine() {
-        let engine: ReadingPrompt.Engine = enginePopUp?.indexOfSelectedItem == 1 ? .gemma : .plamo
+        let index = enginePopUp?.indexOfSelectedItem ?? 0
+        let engine: ReadingPrompt.Engine = index == 0 ? .bookGemma : index == 1 ? .plamo : .gemma
         UserDefaults.standard.set(engine.rawValue, forKey: ReadingPrompt.engineKey)
         Self.readingCache.clear()
         if engine == .plamo { translator?.gemma.stop() }
@@ -2177,13 +2180,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
                 // the gate and nothing more (third review NEW-04).
                 guard self.inputGeneration == generation else { return }
                 self.lastScreenOCRSuccessAt = Date()
+                let bookPage = Self.isBookScreen(blocks)
                 self.readingTask = Task { [weak self] in
                     guard let self else { return }
                     var results: [(source: String, translation: String, bounds: CGRect)] = []
                     for block in blocks {
                         if Task.isCancelled { return }
                         let translation = await self.translateReadingBlock(block.text,
-                                                                           priority: .manualReading)
+                                                                           priority: .manualReading,
+                                                                           book: bookPage)
                         results.append((source: block.text, translation: translation,
                                         bounds: block.bounds))
                     }
@@ -2366,7 +2371,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
                     // full-picture reading view too, never a scrap panel
                     // (note 0746, continuing 0232's fragment rule).
                     let bookMode = Self.isBookScreen(blocks) || (screen.system && analysis.purple)
-                    let readBlocks = Self.isBookScreen(blocks) ? Self.bookContentBlocks(blocks) : blocks
+                    let bookPage = Self.isBookScreen(blocks)
+                    let readBlocks = bookPage ? Self.bookContentBlocks(blocks) : blocks
                     // 「看板・ポスター・ネオンは訳さない」: outside menus, the
                     // phone, books and console screens, nothing is auto-read.
                     if self.signsExcluded, !self.menuScreenActive, !bookMode,
@@ -2411,7 +2417,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
                                 break
                             }
                             let translation = await self.translateReadingBlock(block.text,
-                                                                               priority: .autoReading)
+                                                                               priority: .autoReading,
+                                                                               book: bookPage)
                             results.append((source: block.text, translation: translation,
                                             bounds: block.bounds))
                             if bookMode {
@@ -3366,7 +3373,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     /// fixed UI term never reach the translator; the remaining lines go
     /// as one unit so the model keeps the block's context.
     private func translateReadingBlock(_ text: String,
-                                       priority: TranslationScheduler.Priority) async -> String {
+                                       priority: TranslationScheduler.Priority,
+                                       book: Bool = false) async -> String {
         // Same source, same translation (note 0119): a magazine page
         // re-read every few seconds was retranslated each time — 269
         // translations of 128 distinct blocks in two minutes — and the
@@ -3374,14 +3382,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         if let cached = Self.readingCache.value(for: text) { return cached }
         // Note 0746: the work's atmosphere, characters, first-person rule,
         // tone and engine ride along with every reading translation.
-        let prompt = ReadingPrompt.current()
+        // Book / magazine pages may go to Gemma (engine setting).
+        let prompt = ReadingPrompt.current().resolved(book: book)
         let started = Date()
         let result = await PlamoTranslator.$readingPrompt.withValue(prompt) {
             await translateReadingBlockUncached(text, priority: priority)
         }
         logger.record("reading_engine_timing", fields: [
             "engine": prompt.engine.rawValue, "ms": Int(Date().timeIntervalSince(started) * 1000),
-            "chars": text.count])
+            "chars": text.count, "book": book])
         // A cancelled read is not a failure; anything else is cached,
         // failures included (see ReadingTranslationCache).
         if !Task.isCancelled {

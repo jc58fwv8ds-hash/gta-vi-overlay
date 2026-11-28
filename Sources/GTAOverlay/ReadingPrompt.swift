@@ -7,7 +7,12 @@ import Foundation
 /// filter on the output applies to both (it is a streaming setting).
 struct ReadingPrompt: Sendable {
     enum Tone: String, Sendable { case original, mild }
-    enum Engine: String, Sendable { case plamo, gemma }
+    /// `bookGemma` (the user's decision, 2026-11-29 after the 0746
+    /// measurement): book / magazine pages go to Gemma 4 12B, where the
+    /// 0733 progressive display hides its ~5 s per block (the first
+    /// paragraph is up in ~3 s); the phone, SNS and menus stay on Plamo,
+    /// which they need for speed. The default.
+    enum Engine: String, Sendable { case plamo, gemma, bookGemma = "book_gemma" }
 
     var atmosphere: String
     var tone: Tone
@@ -45,7 +50,17 @@ struct ReadingPrompt: Sendable {
         return ReadingPrompt(
             atmosphere: (text?.isEmpty ?? true) ? defaultAtmosphere : text!,
             tone: Tone(rawValue: defaults.string(forKey: toneKey) ?? "") ?? .original,
-            engine: Engine(rawValue: defaults.string(forKey: engineKey) ?? "") ?? .plamo)
+            engine: Engine(rawValue: defaults.string(forKey: engineKey) ?? "") ?? .bookGemma)
+    }
+
+    /// The engine one translation actually uses (plamo or gemma).
+    func resolved(book: Bool) -> ReadingPrompt {
+        var copy = self
+        switch engine {
+        case .plamo, .gemma: break
+        case .bookGemma: copy.engine = book ? .gemma : .plamo
+        }
+        return copy
     }
 
     // MARK: - Prompt text

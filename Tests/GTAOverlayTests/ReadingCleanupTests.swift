@@ -334,4 +334,17 @@ final class ReadingCleanupTests: XCTestCase {
         XCTAssertEqual(GemmaEngine.stripThinking("<|channel>考え中<channel|>訳文"), "訳文")
         XCTAssertEqual(GemmaEngine.stripThinking("A<B と C>D"), "A<B と C>D")
     }
+
+    /// The user's engine decision after 0746: books on Gemma, the rest on Plamo, by default.
+    func testBookGemmaDefault() {
+        let defaults = UserDefaults(suiteName: "engine-test-\(UUID().uuidString)")!
+        let prompt = ReadingPrompt.current(defaults)
+        XCTAssertEqual(prompt.engine, .bookGemma)
+        XCTAssertEqual(prompt.resolved(book: true).engine, .gemma)
+        XCTAssertEqual(prompt.resolved(book: false).engine, .plamo)
+        defaults.set("plamo", forKey: ReadingPrompt.engineKey)
+        XCTAssertEqual(ReadingPrompt.current(defaults).resolved(book: true).engine, .plamo)
+        defaults.set("gemma", forKey: ReadingPrompt.engineKey)
+        XCTAssertEqual(ReadingPrompt.current(defaults).resolved(book: false).engine, .gemma)
+    }
 }
