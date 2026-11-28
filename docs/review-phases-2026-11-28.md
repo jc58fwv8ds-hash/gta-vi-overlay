@@ -396,3 +396,9 @@ sign-build で TEST_EXIT=0（9/9）・BUILD_EXIT=0・VERIFY_EXIT=0。警告は�
 - EXIT は「閉じる」に統一（組込み辞典・reading-terms.json・few-shot。reading-terms.json は reading-terms.json.bak-20261128-1915 に退避してから変更）。
 - few-shot 30組→33組: SET DESTINATION→目的地を設定、QUICK PICKS MINI MART→クイックピックス・ミニマート、Neighborhood bodega…→スナック、飲み物、タバコを売る近所のボデガ。
 - FEATURES（見出し）は正訳の指定が無いため未対応。カード寄せの配置は後続の配置課題として切り分け。
+
+### 反映（2026-11-28（土）19:30）
+- TEST_EXIT=0（12/12）・BUILD_EXIT=0・VERIFY_EXIT=0。~/Applications/FreeCapture.app を更新し、`open -n ~/Applications/FreeCapture.app --args --capture`（LaunchServices 経由、アプリ自身が責任プロセス）で起動。カメラ許可はユーザーが設定し直した後のため、このセッションからの起動でも video_auth=3／audio_auth=3 だった。
+- 新セッション F01951DD（PID 45393、19:30:53開始）: 1920×1080 settle（restart:false）・input_ready・audio_ready、起動23秒で ocr_frame 82件、読むモード自動表示3回、エラー・新規クラッシュなし。新設の reading_block_translated が記録されることを確認した。
+- 起動直後のメニュー画面で得た新しい所見: アイコンがOCRで文字化して見出しの前に付く（「m Game」「di Settings」「3 Help」）。訳にもそのまま残る（「mゲーム」「di 設定」）。ボタンマーク除去は記号・既知ボタン名だけを対象にしているため、この1〜2文字の英字は外れない。次弾の候補として記録する。
+- 字幕フィルタと指示チップの除外は、ゲーム内で会話・看板が出た時点でユーザーの目視判定待ち。
