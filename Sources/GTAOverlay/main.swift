@@ -180,6 +180,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private var consecutiveOCRErrors = 0
     private var lastDisplayAt = Date.distantPast
     private var captureAlertShown = false
+    private var autoReadEmptyStreak = 0
     /// Windows closed mid-transition, held for a while (see stopInput).
     private var retiredWindows: [NSWindow] = []
     private func retainRetiredWindow(_ window: NSWindow) {
@@ -2143,7 +2144,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
                     // loop (third review NEW-02). A screen that
                     // still qualifies but is unchanged belongs
                     // to revalidation, not to this branch.
+                    // One empty scan is not enough to clear: a single
+                    // blank read of the same map screen cleared it and
+                    // the next scan translated and showed it again, 25
+                    // times in one session (note 2241). Two in a row.
+                    if blocks.isEmpty || totalChars < 30 {
+                        self.autoReadEmptyStreak += 1
+                    } else {
+                        self.autoReadEmptyStreak = 0
+                    }
                     if blocks.isEmpty || totalChars < 30,
+                       self.autoReadEmptyStreak >= 2,
                        self.readingPanelAutoShown {
                         self.readingPanel?.orderOut(nil)
                         self.readingPanelAutoShown = false
@@ -2200,6 +2211,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         let generation = inputGeneration
         let subtitleText = detector.current
         let subtitleLines = currentSubtitleLines()
+        // Name cards ("Uncle Donnie") come with dialogue; a map's place
+        // labels ("Pelican Valley", "Cottonmouth Lake") have the same
+        // shape but appear with none (notes 2223, 2231, 2241).
+        let nameCardsAllowed = !menuScreenActive
+            && Date().timeIntervalSince(lastDetectionAt) < 15
         DispatchQueue.global(qos: .utility).async { [weak self] in
             guard let self else { return }
             let blocks: [ScreenOCR.Block]
@@ -2239,7 +2255,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
                     && block.bounds.midX >= 0.15 && block.bounds.midX <= 0.85
                     && !block.text.contains(":")
                     && (Self.looksLikeInstruction(block.text)
-                        || Self.looksLikeNameCard(block.text))
+                        || (nameCardsAllowed && Self.looksLikeNameCard(block.text)))
                     && !Self.promptMatches(block.text, subtitleText)
                     && !Self.matchesSubtitleLines(block.text, subtitleLines)
             }
@@ -3009,8 +3025,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             // The raw line is looked up first: an entry may include
             // what cleaning removes ("2d view r3").
             let rawTrimmed = rawLines[index].trimmingCharacters(in: .whitespacesAndNewlines)
+            // Amounts need no translation (and the model turned
+            // "$1,153 / $3,024" into one 「3,024ドル」, note 2241).
+            let priceOnly = trimmed.split(separator: " ").allSatisfy { Self.isPriceToken(String($0)) }
             if let term = Self.lookupReadingTerm(rawTrimmed) ?? Self.lookupReadingTerm(trimmed)
-                ?? Self.translateButtonRow(trimmed) {
+                ?? Self.translateButtonRow(trimmed) ?? (priceOnly ? trimmed : nil) {
                 openUnit = nil
                 fixed[index] = term
             } else if Self.isTokenLine(trimmed) {
@@ -3150,6 +3169,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
            lookupReadingTerm(tokens.dropFirst().joined(separator: " ")) != nil {
             tokens.removeFirst()
         }
+        // A price with a scrap after it ("$1,153 b") keeps the price.
+        if tokens.count >= 2, let last = tokens.last, (1...2).contains(last.count),
+           last.allSatisfy({ $0.isLetter }),
+           tokens.dropLast().allSatisfy(isPriceToken) {
+            tokens.removeLast()
+        }
         if isReadingNoise(tokens) { return "" }
         // Only in front of a one- or two-word Title-Case name, which
         // is where the garbled icons appear (PS5 and phone menus:
@@ -3166,6 +3191,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             tokens.removeFirst()
         }
         return tokens.joined(separator: " ")
+    }
+
+    /// A number or an amount ("$1,153", "3,024", "€", "12%").
+    static func isPriceToken(_ token: String) -> Bool {
+        !token.isEmpty && token.allSatisfy { $0.isNumber || "$,.€£%".contains($0) }
     }
 
     /// OCR scraps in reading mode (notes 2215, 2223), dropped before

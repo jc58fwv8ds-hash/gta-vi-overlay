@@ -97,4 +97,13 @@ final class ReadingCleanupTests: XCTestCase {
                        "A flyer from a man named Kirk asked for information about something called a skunk ape.")
         XCTAssertEqual(merged[1].text, "MARIANA COUNTY")
     }
+
+    /// Note 2241: prices keep their amount, scraps after them go.
+    func testPriceLines() {
+        XCTAssertEqual(AppDelegate.cleanReadingLine("$1,153 b"), "$1,153")
+        XCTAssertEqual(AppDelegate.cleanReadingLine("$3,024 €"), "$3,024")
+        XCTAssertEqual(AppDelegate.cleanReadingLine("12 scored P"), "")
+        XCTAssertTrue(AppDelegate.isPriceToken("$1,153"))
+        XCTAssertFalse(AppDelegate.isPriceToken("L3"))
+    }
 }
