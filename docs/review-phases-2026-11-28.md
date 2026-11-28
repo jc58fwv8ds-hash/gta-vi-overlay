@@ -376,3 +376,23 @@ sign-build で TEST_EXIT=0（9/9）・BUILD_EXIT=0・VERIFY_EXIT=0。警告は�
 - ビルド: TEST_EXIT=0（9/9）・BUILD_EXIT=0・VERIFY_EXIT=0。~/Applications のコピーも更新済み。
 - 再起動で判明した事項（19:04〜19:06）: このセッションのシェルや `open` から起動すると、カメラ許可の帰属先が VS Code にならず video_auth=0（未決定）となり、キャプチャが始まらないままクラッシュした（.ips 190526／190557、2件とも EXC_BAD_ACCESS、メインのランループで autorelease pool の過剰解放＝本日の13:26〜15:04 と同じ系統）。以前のセッションは responsibleProc=Code（VS Code のターミナルから起動）で許可を得ていた。FreeCapture 自体にはカメラ・マイクの許可が付いていない。許可なし経路で同系統クラッシュが再現する点は残作業6の手がかりとして記録する。
 - 翻訳サーバー: 11/27 22:22 起動の llama-server（PID 52645、alias plamo-3-translate）が孤児としてポート18082を保持しており、新プロセスの自前起動は bind 失敗になる。身元確認は alias 一致で通るため動作上は既存サーバーを使う。
+
+## 2026-11-28（土）19:2x 残作業2: 字幕のOCRゴミフィルタ＋マップ画面の訳（コード適用・テスト済み、再起動待ち）
+
+### 字幕のOCRゴミフィルタ（新規 SubtitleNoiseFilter.swift）
+本日の全セッションの検出727件から、字幕として翻訳に回ったゴミを分類し、文字列の個別指定ではなく一般則で落とす。話者ラベル行は一切対象にしない。
+- 行単位（既存の isUIFragmentLine に OR で追加）:
+  - 英字と数字の混在語が過半: HUDコード・看板の誤読（J26,1B7／HK 7. 78K／* 600DTIME STATE.／HP6, 13S など12件）。
+  - あり得ない大文字配置の語が過半（小文字の直後の大文字、または先頭2大文字＋小文字）: ロゴ文字の誤読（CheFt／GRand／PRand／ReDI／lICLES）。
+  - 大文字率0.8以上・英字6文字以上で「!」「?」が無い行: 句点付きの看板（GOODTIME STATE 4.／IOUSEHOLD ORDER.／NERSTERER.. など）。旧ルールは句読点があるだけで素通りしていた。
+- ブロック単位（行フィルタの後）:
+  - 話者行の無いブロックで、全行が句読点なしの1語: タイトルロゴ（grand / Cheft / auto）、単独断片（antrax／De／qp-games）。
+  - 最初の話者行より上にある、句読点なしの1〜2語の行: 場面の文字の混入（marračho／rainé／Malc／Tomriete laenna）。話者行より下の1語は折り返しの続き（descent／achieve）なので残す。
+- 再生検証（Python で同じ規則を全727件へ）: 落ちるのは上記のゴミだけで、話者行・句読点付きのセリフの誤除外は0件。単体テスト3件を追加（swift test 12/12）。
+- 対象外のまま: 「Typing...」（携帯UI、句読点つき）、重複表示（残作業3）。
+
+### マップ画面（監督指示 19:10）
+- 「SET DESTINATION」は辞典に「目的地を設定」があるのに自由訳（運命を刻め）になっていた。辞典照合は行の完全一致のみで、ボタン記号（X／R3 等）が行に付くと外れる構造。照合を「完全一致→両端のボタン記号・記号だけの語を除いて再照合」に変更（lookupReadingTerm）。実際のOCR文字列はログに無く未確認のため、読むモードの各ブロックの原文と訳を reading_block_translated として記録するようにした（次回から原因を追える）。
+- EXIT は「閉じる」に統一（組込み辞典・reading-terms.json・few-shot。reading-terms.json は reading-terms.json.bak-20261128-1915 に退避してから変更）。
+- few-shot 30組→33組: SET DESTINATION→目的地を設定、QUICK PICKS MINI MART→クイックピックス・ミニマート、Neighborhood bodega…→スナック、飲み物、タバコを売る近所のボデガ。
+- FEATURES（見出し）は正訳の指定が無いため未対応。カード寄せの配置は後続の配置課題として切り分け。

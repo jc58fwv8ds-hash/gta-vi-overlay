@@ -694,8 +694,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
                 // produces failures and noise, so they are dropped here and
                 // left for the future reading mode to handle properly.
                 let allLines = changed.components(separatedBy: "\n")
-                let keptLines = allLines.filter { !Self.isUIFragmentLine($0) }
-                let droppedLines = allLines.filter { Self.isUIFragmentLine($0) }
+                let isFragment: (String) -> Bool = {
+                    Self.isUIFragmentLine($0) || SubtitleNoiseFilter.isGarbageLine($0)
+                }
+                var keptLines = allLines.filter { !isFragment($0) }
+                var droppedLines = allLines.filter { isFragment($0) }
+                // Block-level scraps (title logo, stray words above
+                // the speaker line): see SubtitleNoiseFilter.
+                let strays = Set(SubtitleNoiseFilter.strayLineIndices(keptLines))
+                if !strays.isEmpty {
+                    droppedLines += strays.sorted().map { keptLines[$0] }
+                    keptLines = keptLines.enumerated()
+                        .filter { !strays.contains($0.offset) }.map(\.element)
+                }
                 if keptLines.isEmpty {
                     self.discardedLines += allLines.count
                     self.logger.record("ui_fragment_discarded", seconds: seconds,
@@ -1640,7 +1651,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         "select": "選択",
         "buy": "購入する",
         "sell": "売却する",
-        "exit": "出る",
+        "exit": "閉じる",
         "open": "開く",
         "close": "閉じる"
     ]
@@ -2766,8 +2777,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         var restIndexOfLine: [Int: Int] = [:]
         for (index, line) in lines.enumerated() {
             let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
-            let key = trimmed.lowercased()
-            if let term = Self.readingTerms[key] {
+            if let term = Self.lookupReadingTerm(trimmed) {
                 fixed[index] = term
             } else if Self.isTokenLine(trimmed) {
                 // A row of short all-caps labels (the wardrobe tab
@@ -2843,7 +2853,43 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             }
         }
         if out.isEmpty { out = translatedRest }
-        return out.joined(separator: "\n")
+        let joined = out.joined(separator: "\n")
+        // Reading-mode sources were never logged, so a wrong chip
+        // could not be traced back to what OCR actually read (the
+        // 19:08 map photo: "SET DESTINATION" is in the dictionary
+        // yet came out as a free translation).
+        logger.record("reading_block_translated",
+                      fields: ["source": String(text.prefix(300)),
+                               "translation": String(joined.prefix(300)),
+                               "fixed_lines": fixed.count,
+                               "lines": lines.count])
+        return joined
+    }
+
+    /// Button glyphs OCR reads beside a label ("X SET DESTINATION",
+    /// "2D VIEW R3", "⊗ EXIT"). They are not part of the term.
+    private static let buttonHintTokens: Set<String> = [
+        "x", "o", "×", "✕", "⊗", "○", "□", "△", "◯",
+        "l1", "l2", "l3", "r1", "r2", "r3", "options", "touchpad"]
+
+    /// Dictionary lookup for one reading line: the exact line first,
+    /// then the line with button hints and stray symbols trimmed
+    /// from both ends.
+    private static func lookupReadingTerm(_ line: String) -> String? {
+        let key = line.lowercased()
+        if let term = readingTerms[key] { return term }
+        var tokens = key.split(whereSeparator: { $0 == " " || $0 == "\t" }).map(String.init)
+        let isHint: (String) -> Bool = { token in
+            buttonHintTokens.contains(token)
+                || !token.contains(where: { $0.isLetter || $0.isNumber })
+        }
+        while let first = tokens.first, isHint(first) { tokens.removeFirst() }
+        while let last = tokens.last, isHint(last) { tokens.removeLast() }
+        guard !tokens.isEmpty else { return nil }
+        let trimmedKey = tokens.joined(separator: " ")
+            .trimmingCharacters(in: CharacterSet.punctuationCharacters)
+        guard trimmedKey != key else { return nil }
+        return readingTerms[trimmedKey]
     }
 
     /// True for a line made of two or more short all-caps words:
