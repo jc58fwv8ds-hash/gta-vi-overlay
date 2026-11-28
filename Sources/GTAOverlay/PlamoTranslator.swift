@@ -436,6 +436,48 @@ final class PlamoTranslator {
         return !commonWords.contains(word.lowercased())
     }
 
+    /// Named women, from Rockstar's official GTA VI "People & Places"
+    /// page (rockstargames.com/VI/only-in-leonida, read 2026-11-28):
+    /// Lucia Caminos ("taught her to fight"), Bae-Luxe and Roxy of Real
+    /// Dimez ("girls with the savvy…"), and Lori, Brian's "third wife".
+    /// Key: the English speaker label; value: the Japanese name.
+    /// Unnamed NPCs are out of scope by the user's decision (21:47).
+    /// Mandy and Shirley are not in the official material and are not
+    /// listed (reported for the user's decision).
+    static let femaleSpeakers: [String: String] = [
+        "Lucia": "ルシア", "Lucia Caminos": "ルシア",
+        "Bae-Luxe": "ベイラックス", "Roxy": "ロキシー", "Lori": "ローリ"
+    ]
+
+    /// Speaker gender goes to the model through the prompt, not by
+    /// rewriting its output (supervisor note 2148): when a line's
+    /// speaker label is a named woman, two example pairs for that very
+    /// label, in the register the Japanese edition gives Lucia (私,
+    /// casual 〜よ／〜の endings), are placed right before the request.
+    /// Written for this purpose — not copied from the Japanese corpus,
+    /// which stays out of the repository.
+    static func speakerGenderExamples(for text: String) -> [[String: String]] {
+        var labels: [String] = []
+        for line in text.components(separatedBy: "\n") {
+            var trimmed = line.trimmingCharacters(in: .whitespaces)
+            if trimmed.hasPrefix("- ") { trimmed = String(trimmed.dropFirst(2)) }
+            guard let colon = trimmed.range(of: ": ") else { continue }
+            let label = String(trimmed[trimmed.startIndex..<colon.lowerBound])
+            if femaleSpeakers[label] != nil, !labels.contains(label) { labels.append(label) }
+        }
+        var pairs: [[String: String]] = []
+        for label in labels.prefix(2) {
+            let name = femaleSpeakers[label] ?? label
+            pairs += [
+                ["role": "user", "content": "\(label): Let go of me! I didn't do anything."],
+                ["role": "assistant", "content": "\(name)：放してよ！私は何もしてない。"],
+                ["role": "user", "content": "\(label): I can handle this myself. You think I'm scared?"],
+                ["role": "assistant", "content": "\(name)：これくらい私が自分でやるから。怖がってると思ってるの？"]
+            ]
+        }
+        return pairs
+    }
+
     private func requestTranslation(_ text: String, maxTokens: Int) async throws -> String {
         try await ensureServer()
         var request = URLRequest(url: endpoint.appendingPathComponent("v1/chat/completions"))
@@ -555,7 +597,8 @@ final class PlamoTranslator {
         ]
         request.httpBody = try JSONSerialization.data(withJSONObject: [
             "model": "plamo-3-translate",
-            "messages": examples + [["role": "user", "content": text]],
+            "messages": examples + Self.speakerGenderExamples(for: text)
+                + [["role": "user", "content": text]],
             "chat_template_kwargs": ["source_lang": Self.sourceLanguage(for: text),
                                       "target_lang": "ja"],
             "temperature": 0,

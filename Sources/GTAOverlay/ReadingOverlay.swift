@@ -33,7 +33,7 @@ final class ReadingOverlayWindow: NSPanel {
         labelsView.items = blocks.compactMap { block in
             let translation = block.translation.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !translation.isEmpty, translation != block.source else { return nil }
-            return (bounds: block.bounds, translation: translation)
+            return (bounds: block.bounds, translation: translation, source: block.source)
         }
         labelsView.videoSize = videoSize
         labelsView.obstacleBounds = blocks.map(\.bounds)
@@ -56,7 +56,32 @@ final class ReadingOverlayWindow: NSPanel {
 }
 
 private final class ReadingLabelsView: NSView {
-    var items: [(bounds: CGRect, translation: String)] = []
+    var items: [(bounds: CGRect, translation: String, source: String)] = []
+    /// P1 (placement research 2026-11-28, adopted 21:5x): where each
+    /// chip was last drawn, in video-normalized coordinates, keyed by
+    /// its source text and quantized block centre. A chip whose spot
+    /// is still free is drawn there again instead of being placed
+    /// from scratch, so chips do not jump between redraws when other
+    /// chips or obstacles shift slightly (dynamic map labelling's
+    /// "no flicker, no jump" requirement; Been et al. 2006).
+    private var remembered: [String: (rect: CGRect, wrap: CGFloat, translation: String, seenAt: Date)] = [:]
+
+    private static func placementKey(source: String, bounds: CGRect) -> String {
+        let cx = Int((bounds.midX * 20).rounded()), cy = Int((bounds.midY * 20).rounded())
+        return "\(source)@\(cx),\(cy)"
+    }
+
+    /// P2: a paragraph — a multi-line block, or five or more words
+    /// ending a sentence — is placed directly below its source first,
+    /// so card text stays on its card (user report 2026-11-28 (Sat)
+    /// 19:10: the bodega description chip floated off to the right).
+    private static func isParagraph(_ source: String) -> Bool {
+        let trimmed = source.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.contains("\n") { return true }
+        let words = trimmed.split(separator: " ").count
+        guard let last = trimmed.last else { return false }
+        return words >= 5 && ".!?…".contains(last)
+    }
     /// Bounds of every OCR block on the screen, translated or not:
     /// chips must not cover any of this text.
     var obstacleBounds: [CGRect] = []
@@ -85,6 +110,8 @@ private final class ReadingLabelsView: NSView {
                    height: b.height * videoRect.height)
         }
         var placed: [NSRect] = []
+        let now = Date()
+        var drawnKeys: [String: (rect: CGRect, wrap: CGFloat, translation: String, seenAt: Date)] = [:]
         for item in items {
             // Vision and NSView both grow y upward, so the normalized
             // block maps straight into the letterboxed video rect.
@@ -137,20 +164,32 @@ private final class ReadingLabelsView: NSView {
             // the chip is given up (see baseWrapWidth above).
             var chosen: NSRect?
             var chosenWrapWidth = baseWrapWidth
-            for wrapWidth in [baseWrapWidth, baseWrapWidth * 0.62] {
+            let key = Self.placementKey(source: item.source, bounds: item.bounds)
+            if let previous = remembered[key], previous.translation == item.translation {
+                let rect = NSRect(x: videoRect.minX + previous.rect.minX * videoRect.width,
+                                  y: videoRect.minY + previous.rect.minY * videoRect.height,
+                                  width: previous.rect.width * videoRect.width,
+                                  height: previous.rect.height * videoRect.height)
+                if videoRect.contains(rect), overlapArea(rect) <= 0 {
+                    chosen = rect
+                    chosenWrapWidth = previous.wrap * videoRect.width
+                }
+            }
+            let paragraph = Self.isParagraph(item.source)
+            for wrapWidth in [baseWrapWidth, baseWrapWidth * 0.62] where chosen == nil {
                 let measured = attributed.boundingRect(
                     with: NSSize(width: wrapWidth, height: videoRect.height * 0.4),
                     options: [.usesLineFragmentOrigin, .usesFontLeading])
                 let chip = NSSize(width: ceil(measured.width) + 14,
                                   height: ceil(measured.height) + 8)
-                let candidates: [NSPoint] = [
-                    NSPoint(x: blockRect.maxX + 6,
-                            y: blockRect.midY - chip.height / 2),
-                    NSPoint(x: blockRect.minX - chip.width - 6,
-                            y: blockRect.midY - chip.height / 2),
-                    NSPoint(x: blockRect.minX, y: blockRect.minY - chip.height - 3),
-                    NSPoint(x: blockRect.minX, y: blockRect.maxY + 3)
-                ]
+                let right = NSPoint(x: blockRect.maxX + 6, y: blockRect.midY - chip.height / 2)
+                let left = NSPoint(x: blockRect.minX - chip.width - 6,
+                                   y: blockRect.midY - chip.height / 2)
+                let below = NSPoint(x: blockRect.minX, y: blockRect.minY - chip.height - 3)
+                let above = NSPoint(x: blockRect.minX, y: blockRect.maxY + 3)
+                let candidates: [NSPoint] = paragraph
+                    ? [below, right, left, above]
+                    : [right, left, below, above]
                 for candidate in candidates {
                     var rect = NSRect(origin: candidate, size: chip)
                     rect.origin.x = min(max(rect.origin.x, videoRect.minX + 2),
@@ -167,11 +206,20 @@ private final class ReadingLabelsView: NSView {
             }
             guard let chipRect = chosen else { continue }
             placed.append(chipRect)
+            drawnKeys[key] = (rect: CGRect(x: (chipRect.minX - videoRect.minX) / videoRect.width,
+                                           y: (chipRect.minY - videoRect.minY) / videoRect.height,
+                                           width: chipRect.width / videoRect.width,
+                                           height: chipRect.height / videoRect.height),
+                              wrap: chosenWrapWidth / videoRect.width,
+                              translation: item.translation, seenAt: now)
             NSColor.black.withAlphaComponent(0.85).setFill()
             NSBezierPath(roundedRect: chipRect, xRadius: 6, yRadius: 6).fill()
             attributed.draw(with: NSRect(x: chipRect.minX + 7, y: chipRect.minY + 4,
                                          width: chosenWrapWidth, height: chipRect.height),
                             options: [.usesLineFragmentOrigin, .usesFontLeading])
         }
+        // Keep what was drawn now; forget spots unused for a minute.
+        remembered = remembered.filter { now.timeIntervalSince($0.value.seenAt) < 60 }
+        for (key, value) in drawnKeys { remembered[key] = value }
     }
 }
