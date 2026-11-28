@@ -79,7 +79,14 @@ final class PlamoTranslator {
     var onDiagnostic: ((String, [String: Any]) -> Void)?
 
     private let modelURL: URL
-    private let endpoint = URL(string: "http://127.0.0.1:18082")!
+    private let endpoint: URL
+    let port: Int
+    /// The reading-mode prompt for the translation running in this task
+    /// (note 0746). Set by the reading path only; subtitles leave it nil.
+    @TaskLocal static var readingPrompt: ReadingPrompt?
+    /// The trial reading engine (note 0746), used only when the reading
+    /// prompt asks for it.
+    let gemma = GemmaEngine()
     private var process: Process?
     private var lastRestartAttempt: Date = .distantPast
     /// The one lock for everything that touches the server
@@ -113,12 +120,29 @@ final class PlamoTranslator {
     private var identityFailureCount = 0
     private let slangRules: [(regex: NSRegularExpression, replacement: String)]
 
-    init(modelURL: URL) {
+    init(modelURL: URL, port: Int = 18082) {
         self.modelURL = modelURL
-        self.slangRules = Self.loadSlangRules()
+        self.port = port
+        self.endpoint = URL(string: "http://127.0.0.1:\(port)")!
+        let rules = Self.loadSlangRules()
+        self.slangRules = rules.rewrites
+        self.conditionalRules = rules.conditional
     }
 
-    private struct SlangEntry: Decodable { let from: String; let to: String }
+    /// `context: true` (note 0746, after misuzu's cap = 嘘／帽子): the word
+    /// is NOT rewritten; when it appears, the reading prompt tells the
+    /// model the slang meaning applies only where the context fits.
+    private struct SlangEntry: Decodable {
+        let from: String; let to: String
+        let context: Bool?; let note: String?
+    }
+    struct ConditionalSlang: Sendable, Equatable { let from: String; let meaning: String; let note: String }
+    private let conditionalRules: [(regex: NSRegularExpression, entry: ConditionalSlang)]
+
+    func conditionalSlang(in text: String) -> [ConditionalSlang] {
+        let range = NSRange(text.startIndex..., in: text)
+        return conditionalRules.filter { $0.regex.firstMatch(in: text, range: range) != nil }.map(\.entry)
+    }
 
     /// Idiom rewrites (slang -> plain English) live outside the repository in
     /// Application Support, like the rest of the local glossary data. The
@@ -126,14 +150,21 @@ final class PlamoTranslator {
     /// reversed ("we finna slide on them" came back as "we will be beaten
     /// up"); rewriting them to plain English first keeps the meaning intact.
     /// A missing file simply means no rewrites.
-    private static func loadSlangRules() -> [(regex: NSRegularExpression, replacement: String)] {
+    private static func loadSlangRules() -> (rewrites: [(regex: NSRegularExpression, replacement: String)],
+                                             conditional: [(regex: NSRegularExpression, entry: ConditionalSlang)]) {
         let url = URL(fileURLWithPath: NSHomeDirectory())
             .appendingPathComponent("Library/Application Support/GTAOverlay/slang.json")
         guard let data = try? Data(contentsOf: url),
               let entries = try? JSONDecoder().decode([SlangEntry].self, from: data) else {
-            return []
+            return ([], [])
         }
-        return entries.compactMap { entry in
+        let conditional: [(regex: NSRegularExpression, entry: ConditionalSlang)] = entries
+            .filter { $0.context == true }.compactMap { entry in
+                let pattern = "(?<![A-Za-z])" + NSRegularExpression.escapedPattern(for: entry.from) + "(?![A-Za-z])"
+                guard let regex = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive]) else { return nil }
+                return (regex, ConditionalSlang(from: entry.from, meaning: entry.to, note: entry.note ?? ""))
+            }
+        let rewrites: [(regex: NSRegularExpression, replacement: String)] = entries.filter { $0.context != true }.compactMap { entry in
             // Match whole phrases only: never inside a longer word, so
             // "foo" cannot corrupt "food".
             let pattern = "(?<![A-Za-z])" +
@@ -144,6 +175,7 @@ final class PlamoTranslator {
             }
             return (regex, entry.to)
         }
+        return (rewrites, conditional)
     }
 
     private func normalizeSlang(_ text: String) -> String {
@@ -192,7 +224,7 @@ final class PlamoTranslator {
         process.arguments = [
             // 4096 (was 2048): the example pairs alone are ~1,500
             // tokens now (2026-11-29).
-            "-m", modelURL.path, "-c", "4096", "--host", "127.0.0.1", "--port", "18082",
+            "-m", modelURL.path, "-c", "4096", "--host", "127.0.0.1", "--port", String(port),
             "--alias", "plamo-3-translate", "--jinja", "--no-prefill-assistant"
         ]
         try process.run()
@@ -208,6 +240,7 @@ final class PlamoTranslator {
     }
 
     func stop() {
+        gemma.stop()
         serverLock.lock()
         defer { serverLock.unlock() }
         terminated = true
@@ -713,9 +746,30 @@ final class PlamoTranslator {
         // and a chicken-sound mistranslation (cluck -> カチッ) corrected,
         // at a cost of only ~10-40 ms per request.
         let examples = Self.fewShotExamples
+        let tone = ReadingPrompt.current().tone
+        let prompt = Self.readingPrompt
+        let conditional = prompt == nil ? [] : conditionalSlang(in: text)
+        if let prompt, prompt.engine == .gemma {
+            do {
+                let out = try await gemma.translate(text, system: prompt.gemmaSystemPrompt(for: text, conditional: conditional),
+                                                    maxTokens: maxTokens)
+                if Self.containsJapanese(out) {
+                    return ReadingPrompt.applyTone(Self.correctKatakana(out), tone: tone)
+                }
+                onDiagnostic?("gemma_fallback", ["reason": "no_japanese"])
+            } catch {
+                onDiagnostic?("gemma_fallback", ["reason": error.localizedDescription])
+            }
+        }
+        // Reading mode (note 0746): the work's atmosphere, the characters,
+        // the first-person rule, the tone, context-dependent slang and the
+        // key glossary go first, as Plamo's reference context.
+        let system: [[String: String]] = prompt.map {
+            [["role": "system", "content": $0.plamoSystemMessage(for: text, conditional: conditional)]]
+        } ?? []
         request.httpBody = try JSONSerialization.data(withJSONObject: [
             "model": "plamo-3-translate",
-            "messages": examples + Self.speakerGenderExamples(for: text)
+            "messages": system + examples + Self.speakerGenderExamples(for: text)
                 + [["role": "user", "content": text]],
             "chat_template_kwargs": ["source_lang": Self.sourceLanguage(for: text),
                                       "target_lang": "ja"],
@@ -731,7 +785,7 @@ final class PlamoTranslator {
             .trimmingCharacters(in: .whitespacesAndNewlines), !translation.isEmpty else {
             throw TranslationError.emptyTranslation
         }
-        return Self.correctKatakana(translation)
+        return ReadingPrompt.applyTone(Self.correctKatakana(translation), tone: tone)
     }
 
     /// The 0.8B model misspells established katakana loanwords

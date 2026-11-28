@@ -207,6 +207,36 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         return blocks.reduce(0) { $0 + $1.source.filter(\.isLetter).count } >= 20
     }
 
+    /// Note 0746 screen rules for the automatic read.
+    /// - phone: when a lit phone screen stands in the frame and holds two
+    ///   or more blocks, only the blocks inside it are read.
+    /// - system: a console / store screen (purple, or PlayStation store /
+    ///   settings words): one- and two-word scraps that are not dictionary
+    ///   terms are not read ("PSS * Extra" -> 「追伸：おまけ」, this morning).
+    static let systemScreenMarkers = ["playstation", "ps plus", "ps store", "add to cart", "add to library",
+                                      "game library", "system software", "accessibility", "network settings"]
+    static func applyScreenRules(_ blocks: [ScreenOCR.Block], analysis: ScreenAnalysis.Result)
+        -> (blocks: [ScreenOCR.Block], phone: Bool, system: Bool) {
+        var kept = blocks
+        var phone = false
+        if let rect = analysis.phoneRect?.insetBy(dx: -0.02, dy: -0.02) {
+            let inside = blocks.filter { rect.contains(CGPoint(x: $0.bounds.midX, y: $0.bounds.midY)) }
+            if inside.count >= 2 { kept = inside; phone = true }
+        }
+        let lower = kept.map { $0.text.lowercased() }.joined(separator: "\n")
+        let system = !phone && (analysis.purple || systemScreenMarkers.contains { lower.contains($0) })
+        if system {
+            kept = kept.filter { block in
+                let line = block.text.components(separatedBy: .newlines).map(cleanReadingLine)
+                    .filter { !$0.isEmpty }.joined(separator: " ")
+                if lookupReadingTerm(line) != nil { return true }
+                let words = line.split(separator: " ").filter { $0.contains(where: \.isLetter) }.count
+                return words >= 3 || line.filter(\.isLetter).count >= 12
+            }
+        }
+        return (kept, phone, system)
+    }
+
     static func jaccard(_ a: Set<String>, _ b: Set<String>) -> Double {
         guard !a.isEmpty, !b.isEmpty else { return 0 }
         return Double(a.intersection(b).count) / Double(a.union(b).count)
@@ -272,6 +302,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     /// Note 0232: one switch for every overlay (subtitles, prompt chips,
     /// reading display and the book view, automatic ones included).
     /// Kept across launches; on by default.
+    /// 「看板・ポスター・ネオンは訳さない」 (note 0746).
+    private var signsExcluded = UserDefaults.standard.bool(forKey: "signsExcluded")
+    private var atmosphereField: NSTextField?
+    private var tonePopUp: NSPopUpButton?
+    private var enginePopUp: NSPopUpButton?
     private var overlayEnabled = UserDefaults.standard.object(forKey: "overlayEnabled") == nil
         || UserDefaults.standard.bool(forKey: "overlayEnabled")
     private var overlayToggle: NSButton?
@@ -554,6 +589,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
                                 fields: ["original": original, "normalized": normalized])
         }
         translator.onDiagnostic = { [weak self] phase, fields in
+            self?.logger.record(phase, fields: fields)
+        }
+        translator.gemma.onDiagnostic = { [weak self] phase, fields in
             self?.logger.record(phase, fields: fields)
         }
         do { try translator.start() }
@@ -1669,6 +1707,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         readingRow.orientation = .horizontal
         readingRow.spacing = 8
         let readingCaption = caption("メニュー・店舗の購入画面・ゲーム内スマホなど、字幕以外の画面の文字をまとめて訳し、画面上の原文の隣と別パネルに表示します")
+        let readingSettings = buildReadingSettings()
 
         let quitButton = NSButton(title: "終了", target: self, action: #selector(quitApp))
         quitButton.bezelStyle = .rounded
@@ -1676,7 +1715,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         var views: [NSView] = [header,
                                NSBox(), heading("入力"), inputRow, status,
                                NSBox(), heading("字幕と翻訳"), masterToggle, toggle, snapRow, collectToggle, collectStatus,
-                               NSBox(), heading("読むモード（画面全体の文字）"), readingRow, readingCaption,
+                               NSBox(), heading("読むモード（画面全体の文字）"), readingRow, readingCaption]
+        views += readingSettings
+        views += [
                                NSBox(), heading("録画（キャプチャ入力のとき）")]
         views += buildRecordControls()
         views += [NSBox(), quitButton]
@@ -1695,6 +1736,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             stack.bottomAnchor.constraint(lessThanOrEqualTo: content.bottomAnchor, constant: -16)
         ])
         window.contentView = content
+        // Fit the window to the controls (note 0746 added the reading
+        // settings), within the screen.
+        let fitting = stack.fittingSize
+        let maxHeight = (NSScreen.main?.visibleFrame.height ?? 900) - 40
+        window.setContentSize(NSSize(width: max(500, fitting.width + 40), height: min(maxHeight, fitting.height + 32)))
         window.center()
         controlWindow = window
     }
@@ -1727,6 +1773,95 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         panel.allowedContentTypes = [.movie, .mpeg4Movie]
         panel.allowsMultipleSelection = false
         if panel.runModal() == .OK, let url = panel.url { startFile(url) }
+    }
+
+    /// Reading-mode settings (note 0746): the work's atmosphere (always in
+    /// the reading prompt), the tone, the reading engine, and the switch
+    /// that keeps scene text (signs, posters, neon) out of the auto read.
+    private func buildReadingSettings() -> [NSView] {
+        let prompt = ReadingPrompt.current()
+        let atmosphereLabel = caption("作品の雰囲気（読むモードの翻訳に毎回渡します。登場人物と一人称のルールは自動で足します）")
+        let field = NSTextField(string: prompt.atmosphere)
+        field.usesSingleLineMode = false
+        field.cell?.wraps = true
+        field.cell?.isScrollable = false
+        field.lineBreakMode = .byWordWrapping
+        field.font = .systemFont(ofSize: 12)
+        field.target = self
+        field.action = #selector(saveAtmosphere)
+        field.translatesAutoresizingMaskIntoConstraints = false
+        field.widthAnchor.constraint(equalToConstant: 440).isActive = true
+        field.heightAnchor.constraint(equalToConstant: 62).isActive = true
+        atmosphereField = field
+        let save = NSButton(title: "雰囲気を保存", target: self, action: #selector(saveAtmosphere))
+        save.bezelStyle = .rounded
+        let reset = NSButton(title: "初期の文に戻す", target: self, action: #selector(resetAtmosphere))
+        reset.bezelStyle = .rounded
+        let buttons = NSStackView(views: [save, reset])
+        buttons.orientation = .horizontal
+        buttons.spacing = 8
+
+        let tone = NSPopUpButton(frame: .zero, pullsDown: false)
+        tone.addItems(withTitles: ["原文通り", "控えめ（性器などの直接表現を言い換える・配信向け）"])
+        tone.selectItem(at: prompt.tone == .mild ? 1 : 0)
+        tone.target = self
+        tone.action = #selector(changeTone)
+        tonePopUp = tone
+        let toneRow = NSStackView(views: [NSTextField(labelWithString: "セリフのトーン"), tone])
+        toneRow.orientation = .horizontal
+        toneRow.spacing = 8
+
+        let engine = NSPopUpButton(frame: .zero, pullsDown: false)
+        engine.addItems(withTitles: ["Plamo 0.8B（既定）", "Gemma 4 12B（試験・読むモードのみ）"])
+        engine.selectItem(at: prompt.engine == .gemma ? 1 : 0)
+        engine.item(at: 1)?.isEnabled = GemmaEngine.isInstalled
+        engine.autoenablesItems = false
+        engine.target = self
+        engine.action = #selector(changeEngine)
+        enginePopUp = engine
+        let engineRow = NSStackView(views: [NSTextField(labelWithString: "読むモードの翻訳エンジン"), engine])
+        engineRow.orientation = .horizontal
+        engineRow.spacing = 8
+
+        let signs = NSButton(checkboxWithTitle: "看板・ポスター・ネオンは訳さない（メニュー・スマホ・本・本体の画面だけ自動で読む）",
+                             target: self, action: #selector(toggleSigns))
+        signs.state = signsExcluded ? .on : .off
+        return [atmosphereLabel, field, buttons, caption(ReadingPrompt.firstPersonRule), toneRow, engineRow, signs]
+    }
+
+    @objc private func saveAtmosphere() {
+        let text = atmosphereField?.stringValue.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        UserDefaults.standard.set(text, forKey: ReadingPrompt.atmosphereKey)
+        Self.readingCache.clear()
+        logger.record("reading_setting_changed", fields: ["setting": "atmosphere", "chars": text.count])
+    }
+
+    @objc private func resetAtmosphere() {
+        UserDefaults.standard.removeObject(forKey: ReadingPrompt.atmosphereKey)
+        atmosphereField?.stringValue = ReadingPrompt.defaultAtmosphere
+        Self.readingCache.clear()
+        logger.record("reading_setting_changed", fields: ["setting": "atmosphere", "reset": true])
+    }
+
+    @objc private func changeTone() {
+        let tone: ReadingPrompt.Tone = tonePopUp?.indexOfSelectedItem == 1 ? .mild : .original
+        UserDefaults.standard.set(tone.rawValue, forKey: ReadingPrompt.toneKey)
+        Self.readingCache.clear()
+        logger.record("reading_setting_changed", fields: ["setting": "tone", "value": tone.rawValue])
+    }
+
+    @objc private func changeEngine() {
+        let engine: ReadingPrompt.Engine = enginePopUp?.indexOfSelectedItem == 1 ? .gemma : .plamo
+        UserDefaults.standard.set(engine.rawValue, forKey: ReadingPrompt.engineKey)
+        Self.readingCache.clear()
+        if engine == .plamo { translator?.gemma.stop() }
+        logger.record("reading_setting_changed", fields: ["setting": "engine", "value": engine.rawValue])
+    }
+
+    @objc private func toggleSigns(_ sender: NSButton) {
+        signsExcluded = sender.state == .on
+        UserDefaults.standard.set(signsExcluded, forKey: "signsExcluded")
+        logger.record("reading_setting_changed", fields: ["setting": "signs_excluded", "value": signsExcluded])
     }
 
     @objc private func toggleSubtitles() {
@@ -2154,9 +2289,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         let generation = inputGeneration
         DispatchQueue.global(qos: .utility).async { [weak self] in
             guard let self else { return }
-            let blocks: [ScreenOCR.Block]
+            let ocrBlocks: [ScreenOCR.Block]
             do {
-                blocks = ScreenOCR.mergeSentenceBlocks(
+                ocrBlocks = ScreenOCR.mergeSentenceBlocks(
                     try ScreenOCRService.shared.recognizeBlocks(frame))
             } catch {
                 DispatchQueue.main.async {
@@ -2171,6 +2306,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
                 }
                 return
             }
+            // Screen-type rules (note 0746): the phone's screen only, when
+            // one stands in the frame; short scraps of console / store
+            // screens are not auto-read.
+            let analysis = ScreenAnalysis.analyze(frame)
+            let screen = Self.applyScreenRules(ocrBlocks, analysis: analysis)
+            let blocks = screen.blocks
             let totalChars = blocks.reduce(0) { $0 + $1.text.count }
             let fingerprint = Self.screenFingerprint(blocks)
             DispatchQueue.main.async {
@@ -2221,8 +2362,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
                     // A book or magazine page gets the two-column reading
                     // view over the picture instead of chips and the panel
                     // (notes 0227 / 0733), without the game's control labels.
-                    let bookMode = Self.isBookScreen(blocks)
-                    let readBlocks = bookMode ? Self.bookContentBlocks(blocks) : blocks
+                    // A purple console settings / store screen gets the
+                    // full-picture reading view too, never a scrap panel
+                    // (note 0746, continuing 0232's fragment rule).
+                    let bookMode = Self.isBookScreen(blocks) || (screen.system && analysis.purple)
+                    let readBlocks = Self.isBookScreen(blocks) ? Self.bookContentBlocks(blocks) : blocks
+                    // 「看板・ポスター・ネオンは訳さない」: outside menus, the
+                    // phone, books and console screens, nothing is auto-read.
+                    if self.signsExcluded, !self.menuScreenActive, !bookMode,
+                       !screen.phone, !screen.system {
+                        self.logger.record("reading_auto_skipped_scene_text", fields: ["blocks": blocks.count])
+                        self.autoReadBusy = false
+                        self.autoReadBusySince = nil
+                        return
+                    }
+                    if screen.phone || screen.system {
+                        self.logger.record("reading_screen_rules", fields: [
+                            "phone": screen.phone, "system": screen.system, "purple": analysis.purple,
+                            "kept": blocks.count, "dropped": ocrBlocks.count - blocks.count])
+                    }
                     if bookMode {
                         if self.bookReader == nil { self.bookReader = BookReaderWindow() }
                         if let preview = self.preview {
@@ -3214,7 +3372,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         // translations of 128 distinct blocks in two minutes — and the
         // wording changed between passes (three versions of one block).
         if let cached = Self.readingCache.value(for: text) { return cached }
-        let result = await translateReadingBlockUncached(text, priority: priority)
+        // Note 0746: the work's atmosphere, characters, first-person rule,
+        // tone and engine ride along with every reading translation.
+        let prompt = ReadingPrompt.current()
+        let started = Date()
+        let result = await PlamoTranslator.$readingPrompt.withValue(prompt) {
+            await translateReadingBlockUncached(text, priority: priority)
+        }
+        logger.record("reading_engine_timing", fields: [
+            "engine": prompt.engine.rawValue, "ms": Int(Date().timeIntervalSince(started) * 1000),
+            "chars": text.count])
         // A cancelled read is not a failure; anything else is cached,
         // failures included (see ReadingTranslationCache).
         if !Task.isCancelled {
@@ -3543,6 +3710,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             tokens.removeLast()
         }
         if isReadingNoise(tokens) { return "" }
+        // Note 0746: a line that is only symbols, or one lone letter
+        // (an icon read as text) that is not a key or a word, is not sent.
+        if tokens.count == 1, let only = tokens.first, !isKeyNotation(only) {
+            let core = only.filter { $0.isLetter || $0.isNumber }
+            if core.isEmpty { return "" }
+            if core.count == 1, core.allSatisfy(\.isLetter), readingTerms[core.lowercased()] == nil,
+               !["a", "i"].contains(core.lowercased()) { return "" }
+        }
         // Only in front of a one- or two-word Title-Case name, which
         // is where the garbled icons appear (PS5 and phone menus:
         // Help, Settings, Map, Photo Studio). ALL-CAPS game UI keeps
@@ -3558,6 +3733,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             tokens.removeFirst()
         }
         return tokens.joined(separator: " ")
+    }
+
+    /// "[E]", "[F1]", "[Space]": a key in brackets (note 0746).
+    static func isKeyNotation(_ text: String) -> Bool {
+        text.trimmingCharacters(in: .whitespaces)
+            .range(of: "^\\[[A-Za-z0-9]{1,6}\\]$", options: .regularExpression) != nil
     }
 
     /// An amount with one misread character ("$Ч,660").
@@ -3746,6 +3927,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private static func lookupReadingTerm(_ line: String) -> String? {
         let key = line.lowercased()
         if let term = readingTerms[key] { return term }
+        // Key notation stays as written ([E], [F1]; note 0746).
+        if isKeyNotation(line) { return line.trimmingCharacters(in: .whitespaces) }
         var tokens = key.split(whereSeparator: { $0 == " " || $0 == "\t" }).map(String.init)
         let isHint: (String) -> Bool = { token in
             buttonHintTokens.contains(token)
@@ -4331,6 +4514,10 @@ if let index = CommandLine.arguments.firstIndex(of: "--ocr-worker-bench"),
     runOCRWorkerBench(videoPath: CommandLine.arguments[index + 1], frameCount: count)
 }
 
+if let index = CommandLine.arguments.firstIndex(of: "--reading-engine-bench"),
+   index + 2 < CommandLine.arguments.count {
+    runReadingEngineBench(input: CommandLine.arguments[index + 1], output: CommandLine.arguments[index + 2])
+}
 if let index = CommandLine.arguments.firstIndex(of: "--textiness-bench"),
    index + 1 < CommandLine.arguments.count {
     let count = index + 2 < CommandLine.arguments.count
@@ -4359,6 +4546,13 @@ final class ReadingTranslationCache {
     private var entries: [String: Entry] = [:]
     private var order: [String] = []
     private let limit = 4000
+
+    /// Forgets everything (the reading prompt or engine changed, note 0746).
+    func clear() {
+        lock.lock(); defer { lock.unlock() }
+        entries = [:]
+        order = []
+    }
     static let failureLifetime: TimeInterval = 600
 
     /// Case, spacing and punctuation do not split entries: OCR read one

@@ -286,5 +286,33 @@
   {
     "from": "lmk",
     "to": "let me know"
+  },
+  {
+    "from": "strapped for cash",
+    "to": "short on money"
+  },
+  {
+    "from": "strapped",
+    "to": "armed with a gun"
+  },
+  {
+    "from": "booger hook",
+    "to": "trigger finger"
+  },
+  {
+    "from": "opps",
+    "to": "enemies"
+  },
+  {
+    "from": "twelve",
+    "to": "警察（サツ）",
+    "context": true,
+    "note": "警察を指すスラング。数字の12ならそのまま12"
+  },
+  {
+    "from": "cap",
+    "to": "嘘",
+    "context": true,
+    "note": "no cap は「マジで」。帽子・ふたの意味なら帽子・ふた"
   }
 ]

@@ -299,4 +299,39 @@ final class ReadingCleanupTests: XCTestCase {
                                             pending: true, box: NSSize(width: 900, height: 500), growRight: true)
         XCTAssertGreaterThan(long.neededHeight, 500)
     }
+
+    /// Note 0746: reading prompt, tone, keys, icon lines, context slang.
+    func testNote0746PromptAndRules() {
+        let prompt = ReadingPrompt(atmosphere: ReadingPrompt.defaultAtmosphere, tone: .mild, engine: .plamo)
+        let system = prompt.plamoSystemMessage(for: "Hold LMB and press [E] with Shift", conditional: [
+            PlamoTranslator.ConditionalSlang(from: "cap", meaning: "嘘", note: "帽子なら帽子")])
+        XCTAssertTrue(system.hasPrefix("[plamo-translate]\n"))
+        XCTAssertTrue(system.contains("glossary=LMB => 左クリック\n"))
+        XCTAssertTrue(system.contains("glossary=[E] => [E]\n"))
+        XCTAssertTrue(system.contains("glossary=Shift => Shift\n"))
+        XCTAssertTrue(system.contains("\n---\n舞台は現代アメリカ"))
+        XCTAssertTrue(system.contains("little man"))
+        XCTAssertTrue(system.contains("「cap」は文脈に合うときだけ「嘘」の意味"))
+        XCTAssertTrue(system.contains("一人称は、男性と分かる話者のセリフだけ「俺」"))
+        XCTAssertTrue(system.contains("ジェイソン（Jason）"))
+        XCTAssertFalse(ReadingPrompt.keyGlossary(for: "Shifty guy").contains { $0.0 == "Shift" })
+        XCTAssertEqual(ReadingPrompt.applyTone("そのチンコをしまえ", tone: .mild), "そのアレをしまえ")
+        XCTAssertEqual(ReadingPrompt.applyTone("そのチンコをしまえ", tone: .original), "そのチンコをしまえ")
+        XCTAssertEqual(AppDelegate.cleanReadingLine("★"), "")
+        XCTAssertEqual(AppDelegate.cleanReadingLine("Q"), "")
+        XCTAssertEqual(AppDelegate.cleanReadingLine("[E]"), "[E]")
+        XCTAssertEqual(AppDelegate.lookupTermForTest("[E]"), "[E]")
+        XCTAssertEqual(AppDelegate.lookupTermForTest("LMB"), "左クリック")
+        XCTAssertEqual(AppDelegate.lookupTermForTest("RMB"), "右クリック")
+        let translator = PlamoTranslator(modelURL: URL(fileURLWithPath: "/nonexistent"))
+        XCTAssertEqual(translator.conditionalSlang(in: "No more cap, man").map(\.from), ["cap"])
+        XCTAssertEqual(translator.conditionalSlang(in: "Call the twelve").map(\.from), ["twelve"])
+        XCTAssertTrue(translator.conditionalSlang(in: "Capital city").isEmpty)
+    }
+
+    func testGemmaOutputCleanup() {
+        XCTAssertEqual(GemmaEngine.stripThinking("人生の盛り<image|>を過ぎた"), "人生の盛りを過ぎた")
+        XCTAssertEqual(GemmaEngine.stripThinking("<|channel>考え中<channel|>訳文"), "訳文")
+        XCTAssertEqual(GemmaEngine.stripThinking("A<B と C>D"), "A<B と C>D")
+    }
 }
