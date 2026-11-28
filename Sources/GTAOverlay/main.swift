@@ -398,7 +398,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
     private var pendingTestSeconds: Double?
 
+    /// SIGUSR1 forces a capture restart (verification of note 2151:
+    /// capture and recording must survive a restart). Kept as a
+    /// debug hook; nothing in normal use sends this signal.
+    private var debugRestartSignal: DispatchSourceSignal?
+
     func applicationDidFinishLaunching(_ notification: Notification) {
+        signal(SIGUSR1, SIG_IGN)
+        let restartSignal = DispatchSource.makeSignalSource(signal: SIGUSR1, queue: .main)
+        restartSignal.setEventHandler { [weak self] in
+            guard let self, let capture = self.source as? CaptureSource else { return }
+            self.logger.record("debug_capture_restart_requested", fields: [:])
+            capture.debugForceRestart()
+        }
+        restartSignal.resume()
+        debugRestartSignal = restartSignal
         let arguments = CommandLine.arguments
         NSApp.activate(ignoringOtherApps: true)
 
@@ -819,7 +833,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
                    - UserDefaults.standard.double(forKey: "lastCaptureRelaunchAt") > 120 {
                 UserDefaults.standard.set(Date().timeIntervalSince1970,
                                           forKey: "lastCaptureRelaunchAt")
-                self.performSelfRelaunch(reason: "capture_restart_exhausted")
+                // Note 2151: no app relaunch for capture exhaustion;
+                // CaptureSource keeps restarting with a backoff and
+                // never delivers this error any more.
                 return
             }
             if error is CaptureError, !self.captureAlertShown {
@@ -881,8 +897,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     /// bound. A job older than twenty seconds is not a live
     /// subtitle anymore; either way the dropped job is counted
     /// as late, never silently.
+    /// Whether a job's source line is still the subtitle on screen.
+    /// A late translation is shown as long as this holds (note 2157:
+    /// a line whose translation never comes reads as abandoned).
+    private func isOnScreen(_ job: TranslationJob) -> Bool {
+        let current = detector.current.components(separatedBy: "\n")
+        return Self.matchesSubtitleLines(job.text, current)
+    }
+
+    /// Expired: older than twenty seconds AND no longer on screen.
+    private func isExpired(_ job: TranslationJob) -> Bool {
+        Date().timeIntervalSince(job.detectedAt) > 20 && !isOnScreen(job)
+    }
+
     private func enqueueTranslationJob(_ job: TranslationJob, atFront: Bool) {
-        if Date().timeIntervalSince(job.detectedAt) > 20 {
+        if isExpired(job) {
             lateLines += job.lineCount
             logger.record("translation_dropped_late", id: job.id,
                           seconds: job.seconds,
@@ -892,7 +921,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             return
         }
         if pending.count >= 24 {
-            let stale = pending.removeFirst()
+            // Drop the oldest job whose line has left the screen;
+            // only if every queued line is still showing, the oldest.
+            let index = pending.firstIndex(where: { !isOnScreen($0) }) ?? 0
+            let stale = pending.remove(at: index)
             lateLines += stale.lineCount
             logger.record("translation_dropped_late", id: stale.id,
                           seconds: stale.seconds,
@@ -917,7 +949,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         // seconds, and translating it would only produce a
         // stale line. It is counted late, never silently, and
         // the next job gets its turn.
-        if Date().timeIntervalSince(job.detectedAt) > 20 {
+        if isExpired(job) {
             lateLines += job.lineCount
             logger.record("translation_dropped_late", id: job.id,
                           seconds: job.seconds,
@@ -969,7 +1001,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
                     // it is — the moment it belonged to is gone.
                     // The job is counted late and the queue
                     // moves on.
-                    if Date().timeIntervalSince(job.detectedAt) > 20 {
+                    if self.isExpired(job) {
                         self.lateLines += job.lineCount
                         self.logger.record("translation_dropped_late", id: job.id,
                                            seconds: job.seconds,
@@ -1067,12 +1099,34 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
                     self.logger.record("translation_error", id: job.id, seconds: job.seconds,
                                        fields: ["attempt": job.attempt,
                                                 "reason": error.localizedDescription])
-                    if job.attempt < 2 {
+                    // Note 2157: a detected line must not vanish
+                    // silently. OCR junk is still dropped (showing it
+                    // would be worse). A transport or server failure
+                    // (e.g. HTTP 500) keeps retrying while the line is
+                    // on screen; a line the model will not render in
+                    // Japanese is shown as the original, marked, so
+                    // the subtitle does not look abandoned.
+                    let isGarbage: Bool
+                    if case TranslationError.garbageInput = error { isGarbage = true } else { isGarbage = false }
+                    let isContent: Bool
+                    if case TranslationError.untranslatedOutput = error { isContent = true } else { isContent = false }
+                    if isGarbage {
+                        self.failedLines += job.lineCount
+                    } else if job.attempt < 2
+                                || (!isContent && job.attempt < 6 && self.isOnScreen(job)) {
                         var retry = job
                         retry.attempt += 1
-                        self.enqueueTranslationJob(retry, atFront: true)
+                        self.enqueueTranslationJob(retry, atFront: job.attempt < 2)
                     } else {
                         self.failedLines += job.lineCount
+                        if self.isOnScreen(job), self.subtitlesEnabled {
+                            self.overlay?.show("（英語のまま）" + job.text,
+                                               above: job.top, videoSize: job.videoSize)
+                            self.logger.record("translation_shown_untranslated", id: job.id,
+                                               seconds: job.seconds,
+                                               fields: ["text": job.text,
+                                                        "reason": error.localizedDescription])
+                        }
                         fputs("Translation failed for line \(job.id): \(error.localizedDescription)\n", stderr)
                     }
                     self.translating = false
@@ -1874,6 +1928,33 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     /// holds a menu-like amount of text whose content changed since the
     /// last auto-read, it is translated and shown in the panel. When the
     /// text goes away, the auto-shown panel hides itself.
+    /// Idle thinning for the full-screen scans (note 2158): with no
+    /// subtitle text for 8 s and no reading chip, panel or
+    /// instruction chip up (those need their revalidating scans),
+    /// a scan is skipped while the whole picture has not changed
+    /// since this path's last scan — but never for more than 5 s.
+    private var lastScanSignature: [String: [UInt8]] = [:]
+    private var lastScanAt: [String: Date] = [:]
+    private var scanSkipLogged: [String: Date] = [:]
+    private func screenScanIdleSkip(path: String) -> Bool {
+        guard let capture = source as? CaptureSource else { return false }
+        let signature = capture.latestFullSignature
+        let idle = capture.secondsSinceSubtitleText > 8
+            && !readingOverlayShown && !readingPanelAutoShown && !instructionOverlayShown
+        let recent = Date().timeIntervalSince(lastScanAt[path] ?? .distantPast) < 5
+        if idle, recent, let previous = lastScanSignature[path],
+           !CaptureSource.signatureChanged(signature, previous) {
+            if Date().timeIntervalSince(scanSkipLogged[path] ?? .distantPast) > 30 {
+                scanSkipLogged[path] = Date()
+                logger.record("screen_scan_idle_skip", fields: ["path": path])
+            }
+            return true
+        }
+        lastScanSignature[path] = signature
+        lastScanAt[path] = Date()
+        return false
+    }
+
     private func maybeAutoRead() {
         // Watchdog: a translation task that never finishes would wedge
         // autoReadBusy forever and freeze whatever chips are on screen.
@@ -1898,6 +1979,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
               // (Sat) 16:46). Scans are Vision-gated now, so
               // the extra attempts cannot pile up performs.
               Date().timeIntervalSince(lastAutoReadAttemptAt) > 2.5,
+              !screenScanIdleSkip(path: "auto_read"),
               let frame = source.latestFrame else { return }
         autoReadBusy = true
         autoReadBusySince = Date()
@@ -2094,6 +2176,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         noteScreenOCRGateAge()
         guard let source, !collectionMode, !recordingMute,
               !instructionBusy, !screenOCRInFlight,
+              !screenScanIdleSkip(path: "instruction"),
               let frame = source.latestFrame else { return }
         instructionBusy = true
         instructionBusySince = Date()
@@ -2561,15 +2644,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
                     readingStatus?.stringValue =
                         "読み取りが応答していません（録画終了後に復旧します）"
                 }
-            } else {
-                let lastVision = UserDefaults.standard.double(forKey: "lastVisionRelaunchAt")
-                if now.timeIntervalSince1970 - lastVision > 180 {
-                    visionRelaunchPending = false
-                    UserDefaults.standard.set(now.timeIntervalSince1970,
-                                              forKey: "lastVisionRelaunchAt")
-                    performSelfRelaunch(reason: "vision_wedged")
-                    return
-                }
+            } else if !visionRelaunchPending {
+                // Note 2151: no app relaunch for an OCR wedge. This
+                // path is reached only with the workers explicitly
+                // off (in-process Vision); subtitles stay stopped and
+                // the state is recorded once.
+                visionRelaunchPending = true
+                logger.record("vision_wedged_no_relaunch", fields: [:])
             }
         }
         if readingOverlayShown || readingPanelAutoShown,
@@ -2626,12 +2707,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             }
             return
         }
-        let last = UserDefaults.standard.double(forKey: "lastSelfRelaunchAt")
-        guard now.timeIntervalSince1970 - last > 600 else { return }
-        screenOCRRecoveryPending = false
-        UserDefaults.standard.set(now.timeIntervalSince1970,
-                                  forKey: "lastSelfRelaunchAt")
-        performSelfRelaunch(reason: "screen_ocr_stalled")
+        // Note 2151: no app relaunch for a screen-OCR stall. With
+        // the screen worker, a hung scan times out in 8 s and the
+        // worker is replaced; the stall is only recorded here.
+        if !screenOCRRecoveryPending {
+            screenOCRRecoveryPending = true
+            logger.record("screen_ocr_stalled_no_relaunch", fields: [:])
+        }
     }
 
     /// The relaunch handover, shared by the screen-OCR stall

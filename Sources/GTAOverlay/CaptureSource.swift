@@ -168,46 +168,32 @@ final class CaptureSource: NSObject, InputSource, AVCaptureVideoDataOutputSample
     /// about 4.6 times the slowest in-process perform of the day
     /// (435 ms over 44,917).
     static let workerSubtitleDeadline: TimeInterval = 2
-    /// The subtitle OCR worker (Phase 5W-3), created on first use
-    /// while the `ocrWorker` default is on. Guarded by ocrSwapLock.
-    private var subtitleWorker: OCRWorkerClient?
+    /// The subtitle OCR worker pool (5W-3, hot standby since note
+    /// 2156), created on first use. Guarded by ocrSwapLock.
+    private var subtitleWorker: OCRWorkerPool?
     private var workerUnavailableLogged = false
 
-    /// The worker client to use for this frame, or nil for the
-    /// in-process engine (default off, no executable, budget spent).
-    private func subtitleWorkerIfEnabled() -> OCRWorkerClient? {
-        guard UserDefaults.standard.bool(forKey: "ocrWorker"),
+    /// The worker pool to use for this frame, or nil for the
+    /// in-process engine (only when `ocrWorker` is explicitly off).
+    private func subtitleWorkerIfEnabled() -> OCRWorkerPool? {
+        let defaults = UserDefaults.standard
+        // Workers are the default (note 2151); only an explicit
+        // `ocrWorker = NO` runs Vision in process.
+        guard defaults.object(forKey: "ocrWorker") == nil || defaults.bool(forKey: "ocrWorker"),
               let executable = Bundle.main.executableURL else { return nil }
         let kind = ocrJapanese ? "subtitle-ja" : "subtitle"
         ocrSwapLock.lock()
-        var retired: OCRWorkerClient?
+        var retired: OCRWorkerPool?
         if subtitleWorker?.kind != kind {
             retired = subtitleWorker
-            let client = OCRWorkerClient(kind: kind, executableURL: executable)
-            client.onRestart = { [weak self, weak client] kind, reason in
-                self?.onDiagnostic?("ocr_worker_restarted",
-                                    ["kind": kind, "reason": reason,
-                                     "restarts": client?.restarts ?? -1])
-            }
-            subtitleWorker = client
-            onDiagnostic?("ocr_worker_enabled", ["kind": kind])
+            let pool = OCRWorkerPool(kind: kind, executableURL: executable)
+            pool.onEvent = { [weak self] name, fields in self?.onDiagnostic?(name, fields) }
+            subtitleWorker = pool
+            onDiagnostic?("ocr_worker_enabled", ["kind": kind, "standby": true])
         }
         let worker = subtitleWorker
         ocrSwapLock.unlock()
         retired?.terminate()
-        guard let worker else { return nil }
-        if worker.budgetExhausted {
-            ocrSwapLock.lock()
-            let first = !workerUnavailableLogged
-            workerUnavailableLogged = true
-            ocrSwapLock.unlock()
-            if first {
-                onDiagnostic?("ocr_worker_unavailable",
-                              ["kind": kind, "reason": "budget_exhausted",
-                               "restarts": worker.restarts])
-            }
-            return nil
-        }
         return worker
     }
     var isSubtitleOCRStalled: Bool {
@@ -236,6 +222,76 @@ final class CaptureSource: NSObject, InputSource, AVCaptureVideoDataOutputSample
         onDiagnostic?("subtitle_ocr_recovered", ["generation": generation])
     }
     private var lastSampleAt = 0.0
+    // Idle thinning state (note 2158). The band signature and log
+    // markers live on the frame queue; the text time and the full-
+    // frame signature are shared, under stateLock.
+    private var lastOCRBandSignature: [UInt8] = []
+    private var loggedOCRInterval: Double = 0.25
+    private var lastWakeLoggedAt: Double = 0
+    private var lastSubtitleTextAtStorage: Double = 0
+    private var latestFullSignatureStorage: [UInt8] = []
+
+    /// Seconds since the subtitle OCR last returned any text.
+    var secondsSinceSubtitleText: Double {
+        let inputStartedAt = startedAt
+        stateLock.lock(); defer { stateLock.unlock() }
+        return CACurrentMediaTime() - max(lastSubtitleTextAtStorage, inputStartedAt)
+    }
+
+    /// A coarse luma grid of the latest frame (32 x 18), for the
+    /// screen scans' idle check.
+    var latestFullSignature: [UInt8] {
+        stateLock.lock(); defer { stateLock.unlock() }
+        return latestFullSignatureStorage
+    }
+
+    /// Mean luma of `cols` x `rows` cells over the given vertical
+    /// span (0 = top of frame, 1 = bottom), sampled sparsely: luma
+    /// plane for bi-planar YUV, green channel for BGRA.
+    static func lumaSignature(_ buffer: CVPixelBuffer, top: Double, bottom: Double,
+                              cols: Int, rows: Int) -> [UInt8] {
+        CVPixelBufferLockBaseAddress(buffer, .readOnly)
+        defer { CVPixelBufferUnlockBaseAddress(buffer, .readOnly) }
+        let planar = CVPixelBufferIsPlanar(buffer)
+        guard let base = planar ? CVPixelBufferGetBaseAddressOfPlane(buffer, 0)
+                                : CVPixelBufferGetBaseAddress(buffer) else { return [] }
+        let width = planar ? CVPixelBufferGetWidthOfPlane(buffer, 0) : CVPixelBufferGetWidth(buffer)
+        let height = planar ? CVPixelBufferGetHeightOfPlane(buffer, 0) : CVPixelBufferGetHeight(buffer)
+        let bytesPerRow = planar ? CVPixelBufferGetBytesPerRowOfPlane(buffer, 0)
+                                 : CVPixelBufferGetBytesPerRow(buffer)
+        let stride = planar ? 1 : 4, offset = planar ? 0 : 1
+        let pixels = base.assumingMemoryBound(to: UInt8.self)
+        let y0 = Int(Double(height) * top), y1 = Int(Double(height) * bottom)
+        var out = [UInt8](repeating: 0, count: cols * rows)
+        for r in 0..<rows {
+            for c in 0..<cols {
+                var sum = 0
+                // 3 x 3 samples per cell.
+                for sy in 0..<3 {
+                    let y = min(height - 1, y0 + ((r * 3 + sy) * (y1 - y0)) / (rows * 3))
+                    for sx in 0..<3 {
+                        let x = min(width - 1, ((c * 3 + sx) * width) / (cols * 3))
+                        sum += Int(pixels[y * bytesPerRow + x * stride + offset])
+                    }
+                }
+                out[r * cols + c] = UInt8(sum / 9)
+            }
+        }
+        return out
+    }
+
+    /// A change worth reading: three or more cells moved by more than
+    /// 24 levels (text appearing is strong and local; sensor noise
+    /// and slow fades are not).
+    static func signatureChanged(_ a: [UInt8], _ b: [UInt8]) -> Bool {
+        guard a.count == b.count, !a.isEmpty else { return true }
+        var cells = 0
+        for i in a.indices where abs(Int(a[i]) - Int(b[i])) > 24 {
+            cells += 1
+            if cells >= 3 { return true }
+        }
+        return false
+    }
     private var startedAtStorage = 0.0
     private var processing = false
     private var stoppedStorage = false
@@ -297,6 +353,12 @@ final class CaptureSource: NSObject, InputSource, AVCaptureVideoDataOutputSample
     /// least sixty frames. Elapsed time alone proved nothing:
     /// one frame, ten seconds of silence and one more frame
     /// used to count as ten seconds of flow.
+    /// Backoff state after the restart budget is spent (note 2151),
+    /// guarded by stateLock.
+    private var backoffActive = false
+    private var backoffDelay: Double = 10
+    private var backoffNextRestartAt: Double = 0
+
     private func noteFrameForBudget(at capturedAt: Double) -> Bool {
         stateLock.lock()
         defer { stateLock.unlock() }
@@ -316,6 +378,9 @@ final class CaptureSource: NSObject, InputSource, AVCaptureVideoDataOutputSample
         guard capturedAt - runtimeFlowStartedAtStorage >= 10,
               runtimeFlowFramesStorage >= 60 else { return false }
         runtimeRestartAttemptsStorage = 0
+        backoffActive = false
+        backoffDelay = 10
+        backoffNextRestartAt = 0
         runtimeFlowStartedAtStorage = 0
         runtimeFlowFramesStorage = 0
         return true
@@ -360,10 +425,34 @@ final class CaptureSource: NSObject, InputSource, AVCaptureVideoDataOutputSample
     /// alive is worse than a stopped one (second review P1-11).
     private func restartSessionLocked(reason: String?) {
         guard claimRestartBudget() else {
-            var fields: [String: Any] = ["attempts": runtimeRestartAttempts]
+            // Note 2151: exhaustion no longer stops the input or
+            // the app. Restarts continue with a backoff (10, 20,
+            // 40, then every 60 s) until frames flow again and the
+            // budget refills. A recording keeps its writer open
+            // across these restarts: frames are missing for the
+            // gap, the file is not broken.
+            let now = CACurrentMediaTime()
+            stateLock.lock()
+            let due = now >= backoffNextRestartAt
+            let delay = backoffDelay
+            if due {
+                backoffNextRestartAt = now + delay
+                backoffDelay = min(60, delay * 2)
+            }
+            let firstExhaustion = !backoffActive
+            backoffActive = true
+            stateLock.unlock()
+            if firstExhaustion {
+                var fields: [String: Any] = ["attempts": runtimeRestartAttempts]
+                if let reason { fields["reason"] = reason }
+                onDiagnostic?("capture_restart_exhausted", fields)
+            }
+            guard due else { return }
+            if session.isRunning { session.stopRunning() }
+            session.startRunning()
+            var fields: [String: Any] = ["running": session.isRunning, "next_delay_s": delay]
             if let reason { fields["reason"] = reason }
-            onDiagnostic?("capture_restart_exhausted", fields)
-            deliverError(CaptureError.restartExhausted)
+            onDiagnostic?("capture_restart_backoff", fields)
             return
         }
         if session.isRunning { session.stopRunning() }
@@ -385,6 +474,16 @@ final class CaptureSource: NSObject, InputSource, AVCaptureVideoDataOutputSample
     /// flowed at all is left to the start watchdog instead:
     /// this check exists for flow that stopped, not for a
     /// start that has not produced a frame yet.
+    /// Verification hook (note 2151): forces one capture-session
+    /// restart through the normal restart procedure, budget and
+    /// backoff included. Triggered by SIGUSR1 to the app process.
+    func debugForceRestart() {
+        sessionQueue.async { [weak self] in
+            guard let self, !self.stopped else { return }
+            self.restartSessionLocked(reason: "debug_signal")
+        }
+    }
+
     func recoverIfFramesStalled() {
         guard !stopped else { return }
         sessionQueue.async { [weak self] in
@@ -916,6 +1015,36 @@ final class CaptureSource: NSObject, InputSource, AVCaptureVideoDataOutputSample
             deliverError(CaptureError.frameUnavailable)
             return
         }
+        // Idle thinning (supervisor note 2158): after a stretch with
+        // no subtitle text the OCR interval widens (0.25 -> 0.5 s
+        // after 8 s, 1.0 s after 20 s), but a cheap luma signature of
+        // the subtitle band is checked on every frame, and any change
+        // there runs OCR at once — the first line after a quiet spell
+        // is read as soon as it appears, at full speed from then on.
+        let band = Self.lumaSignature(pixelBuffer, top: 0.60, bottom: 0.98, cols: 48, rows: 16)
+        let full = Self.lumaSignature(pixelBuffer, top: 0, bottom: 1, cols: 32, rows: 18)
+        // startedAt takes stateLock itself: read it before locking
+        // (NSLock is not reentrant; reading it inside deadlocked the
+        // frame queue on the first build of this change).
+        let inputStartedAt = startedAt
+        stateLock.lock()
+        latestFullSignatureStorage = full
+        let quietFor = capturedAt - max(lastSubtitleTextAtStorage, inputStartedAt)
+        stateLock.unlock()
+        let interval: Double = quietFor < 8 ? 0.25 : (quietFor < 20 ? 0.5 : 1.0)
+        if interval != loggedOCRInterval {
+            loggedOCRInterval = interval
+            onDiagnostic?("subtitle_ocr_interval", ["interval_s": interval,
+                                                    "quiet_s": quietFor])
+        }
+        if interval > 0.25, capturedAt - lastSampleAt < interval {
+            guard Self.signatureChanged(band, lastOCRBandSignature) else { return }
+            if capturedAt - lastWakeLoggedAt > 5 {
+                lastWakeLoggedAt = capturedAt
+                onDiagnostic?("subtitle_ocr_wake", ["quiet_s": quietFor])
+            }
+        }
+        lastOCRBandSignature = band
         lastSampleAt = capturedAt
         processing = true
         let seconds = capturedAt - startedAt
@@ -923,6 +1052,12 @@ final class CaptureSource: NSObject, InputSource, AVCaptureVideoDataOutputSample
         dispatch.queue.async { [weak self] in
             guard let self else { return }
             var gateBusy = false
+            // A frame the workers could not read (switch in progress,
+            // both failed) is NOT delivered as a blank: a blank would
+            // let the subtitle clear, which reads as "translation
+            // abandoned" (note 2157). The completion is still stamped
+            // — the app answered — so no stall logic fires.
+            var skipDelivery = false
             let result = Result { () -> OCRResult in
                 let ci = CIImage(cvPixelBuffer: pixelBuffer)
                 guard let frame = self.context.createCGImage(ci, from: ci.extent) else {
@@ -959,8 +1094,7 @@ final class CaptureSource: NSObject, InputSource, AVCaptureVideoDataOutputSample
                                                             height: ocrFrame.height),
                                           ocrMilliseconds: 0)
                     do {
-                        let reply = try worker.send(op: .recognize, image: ocrFrame,
-                                                    timeout: Self.workerSubtitleDeadline)
+                        let reply = try worker.recognize(ocrFrame)
                         if reply["status"] as? String == "ok" {
                             var value = OCRResult(
                                 text: reply["text"] as? String ?? "",
@@ -970,13 +1104,26 @@ final class CaptureSource: NSObject, InputSource, AVCaptureVideoDataOutputSample
                                 ocrMilliseconds: reply["ocr_ms"] as? Double ?? 0)
                             value.frameAgeMilliseconds = (CACurrentMediaTime() - capturedAt) * 1_000
                             value.lineBoxes = reply["boxes"] as? [[Double]] ?? []
+                            self.ocrSwapLock.lock(); self.workerUnavailableLogged = false; self.ocrSwapLock.unlock()
                             return value
                         }
-                        if reply["status"] as? String == "busy" { return blank }
-                    } catch OCRWorkerClient.ClientError.timeout {
+                        // "busy" or a Vision error inside the worker.
+                        skipDelivery = true
                         return blank
                     } catch {
-                        // Fall through to the in-process engine.
+                        // No idle worker, or both failed. No in-process
+                        // fallback (note 2151); the pool relaunches and
+                        // warms its workers in the background.
+                        self.ocrSwapLock.lock()
+                        let first = !self.workerUnavailableLogged
+                        self.workerUnavailableLogged = true
+                        self.ocrSwapLock.unlock()
+                        if first {
+                            self.onDiagnostic?("ocr_worker_unavailable",
+                                               ["kind": worker.kind, "reason": "\(error)"])
+                        }
+                        skipDelivery = true
+                        return blank
                     }
                 }
                 do {
@@ -1015,6 +1162,11 @@ final class CaptureSource: NSObject, InputSource, AVCaptureVideoDataOutputSample
             // stamping it would make the stall detector
             // blind to a wedged screen perform.
             if !gateBusy { self.stampOCRCompletion() }
+            if case .success(let value) = result, !value.text.isEmpty {
+                self.stateLock.lock()
+                self.lastSubtitleTextAtStorage = capturedAt
+                self.stateLock.unlock()
+            }
             self.frameQueue.async {
                 // Only the current generation may clear the
                 // flag: a zombie block returning after a
@@ -1041,7 +1193,7 @@ final class CaptureSource: NSObject, InputSource, AVCaptureVideoDataOutputSample
                 // 2026-11-28 (Sat) 17:11). Skip the delivery;
                 // the detector simply sees a longer gap between
                 // real frames.
-                guard !gateBusy else { return }
+                guard !gateBusy, !skipDelivery else { return }
                 switch result {
                 case .success(let value): self.onResult?(value, seconds)
                 case .failure(let error): self.onError?(error)

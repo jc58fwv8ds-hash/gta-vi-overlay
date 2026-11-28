@@ -55,6 +55,33 @@ enum OCRWorkerWire {
         return buffer
     }
 
+    /// Writes everything before `deadline` (CFAbsoluteTime) on a
+    /// non-blocking descriptor, waiting with poll() when the pipe is
+    /// full. A worker that stops reading (frozen, wedged before it
+    /// reads the next request) fills the 64 KB pipe within one frame;
+    /// a plain blocking write then hung the client forever and every
+    /// later frame queued behind its lock (live test 2026-11-28 (Sat)
+    /// 21:55: SIGSTOP on the subtitle worker stopped subtitles for
+    /// good, because only the reply wait had a deadline).
+    static func writeAll(_ fd: Int32, _ data: Data, deadline: CFAbsoluteTime) -> Bool {
+        data.withUnsafeBytes { raw -> Bool in
+            var offset = 0
+            while offset < raw.count {
+                let n = write(fd, raw.baseAddress! + offset, raw.count - offset)
+                if n > 0 { offset += n; continue }
+                if n < 0, errno == EINTR { continue }
+                guard n < 0, errno == EAGAIN else { return false }
+                let remaining = Int32(max(0, (deadline - CFAbsoluteTimeGetCurrent()) * 1_000))
+                guard remaining > 0 else { return false }
+                var pfd = pollfd(fd: fd, events: Int16(POLLOUT), revents: 0)
+                let ready = poll(&pfd, 1, remaining)
+                if ready < 0, errno == EINTR { continue }
+                if ready <= 0 { return false }
+            }
+            return true
+        }
+    }
+
     static func writeAll(_ fd: Int32, _ data: Data) -> Bool {
         data.withUnsafeBytes { raw -> Bool in
             var offset = 0
@@ -230,6 +257,11 @@ final class OCRWorkerClient {
     static let budgetCount = 5
     static let budgetWindow: TimeInterval = 600
     private var replacementTimes: [CFAbsoluteTime] = []
+    /// With the budget spent, one probe launch is still allowed per
+    /// minute (supervisor note 2151: keep trying to recover at a low
+    /// rate rather than giving up or restarting the app).
+    static var probeInterval: TimeInterval = 60
+    private var lastProbeAt: CFAbsoluteTime = 0
     var budgetExhausted: Bool {
         lock.lock(); defer { lock.unlock() }
         return budgetExhaustedLocked()
@@ -249,6 +281,8 @@ final class OCRWorkerClient {
         }
         restarts += 1
         replacementTimes.append(CFAbsoluteTimeGetCurrent())
+        // The first probe comes a full interval after the budget runs out.
+        if budgetExhaustedLocked() { lastProbeAt = CFAbsoluteTimeGetCurrent() }
         onRestart?(kind, reason)
     }
 
@@ -306,6 +340,8 @@ final class OCRWorkerClient {
         do { try process.run() } catch { throw ClientError.launchFailed(error.localizedDescription) }
         self.process = process
         toWorker = input.fileHandleForWriting
+        let writeFD = input.fileHandleForWriting.fileDescriptor
+        _ = fcntl(writeFD, F_SETFL, fcntl(writeFD, F_GETFL) | O_NONBLOCK)
         fromWorker = output.fileHandleForReading.fileDescriptor
     }
 
@@ -316,7 +352,14 @@ final class OCRWorkerClient {
         if process?.isRunning != true {
             if process != nil { noteReplacementLocked("died") }
             killLocked()
-            guard !budgetExhaustedLocked() else { throw ClientError.budgetExhausted }
+            if budgetExhaustedLocked() {
+                let now = CFAbsoluteTimeGetCurrent()
+                guard now - lastProbeAt >= Self.probeInterval else {
+                    throw ClientError.budgetExhausted
+                }
+                lastProbeAt = now
+                onRestart?(kind, "probe")
+            }
             try launchLocked()
         }
         nextID &+= 1
@@ -340,12 +383,14 @@ final class OCRWorkerClient {
         OCRWorkerWire.appendU32(UInt32(payload.count), to: &frame)
         frame.append(name)
         frame.append(payload)
-        guard let toWorker, OCRWorkerWire.writeAll(toWorker.fileDescriptor, frame) else {
-            noteReplacementLocked("write_failed"); killLocked()
-            throw ClientError.workerDied
-        }
-        // Wait for the reply with a deadline: poll() on the read end.
+        // One deadline covers sending the request and getting the reply.
         let deadline = CFAbsoluteTimeGetCurrent() + timeout
+        guard let toWorker else { throw ClientError.workerDied }
+        guard OCRWorkerWire.writeAll(toWorker.fileDescriptor, frame, deadline: deadline) else {
+            let timedOut = CFAbsoluteTimeGetCurrent() >= deadline
+            noteReplacementLocked(timedOut ? "write_timeout" : "write_failed"); killLocked()
+            throw timedOut ? ClientError.timeout : ClientError.workerDied
+        }
         var pfd = pollfd(fd: fromWorker, events: Int16(POLLIN), revents: 0)
         while true {
             let remaining = Int32(max(0, (deadline - CFAbsoluteTimeGetCurrent()) * 1_000))
@@ -531,7 +576,9 @@ final class ScreenOCRService {
         if defaults.object(forKey: "ocrScreenWorker") != nil {
             return defaults.bool(forKey: "ocrScreenWorker")
         }
-        return defaults.bool(forKey: "ocrWorker")
+        // Workers are the default (note 2151); only an explicit
+        // `ocrWorker = NO` runs Vision in process.
+        return defaults.object(forKey: "ocrWorker") == nil || defaults.bool(forKey: "ocrWorker")
     }
 
     private func workerClient() -> OCRWorkerClient? {
@@ -550,18 +597,6 @@ final class ScreenOCRService {
         let current = client
         lock.unlock()
         guard let current else { return nil }
-        if current.budgetExhausted {
-            lock.lock()
-            let first = !unavailableLogged
-            unavailableLogged = true
-            lock.unlock()
-            if first {
-                onDiagnostic?("ocr_worker_unavailable",
-                              ["kind": "screen", "reason": "budget_exhausted",
-                               "restarts": current.restarts])
-            }
-            return nil
-        }
         return current
     }
 
@@ -569,11 +604,26 @@ final class ScreenOCRService {
         guard let worker = workerClient() else {
             return try ScreenOCR().recognizeBlocks(image)
         }
+        // No in-process fallback while the worker is enabled: a
+        // Vision wedge in this process can only be cleared by
+        // restarting the app, which note 2151 rules out. With the
+        // replacement budget spent the scan simply fails (the
+        // client probes a fresh worker once a minute).
         let reply: [String: Any]
         do {
             reply = try worker.send(op: .recognize, image: image, timeout: Self.deadline)
+            lock.lock(); unavailableLogged = false; lock.unlock()
         } catch OCRWorkerClient.ClientError.budgetExhausted {
-            return try ScreenOCR().recognizeBlocks(image)
+            lock.lock()
+            let first = !unavailableLogged
+            unavailableLogged = true
+            lock.unlock()
+            if first {
+                onDiagnostic?("ocr_worker_unavailable",
+                              ["kind": "screen", "reason": "budget_exhausted",
+                               "restarts": worker.restarts])
+            }
+            throw OCRWorkerClient.ClientError.budgetExhausted
         }
         switch reply["status"] as? String {
         case "ok":
@@ -596,5 +646,137 @@ final class ScreenOCRService {
         client = nil
         lock.unlock()
         current?.terminate()
+    }
+}
+
+/// Hot standby for the subtitle OCR (supervisor note 2156: a wedge
+/// may cost the subtitles about half a second, never the app). Two
+/// warmed worker processes; a frame goes to one of them, and if no
+/// answer has come within `hedgeAfter` the SAME frame goes to the
+/// other one at once and its answer is used. The slow worker keeps
+/// its own hard deadline in the background: it either answers late
+/// (and is simply idle again) or is killed at the deadline and
+/// relaunched and warmed off the frame path. A hedge on a merely
+/// slow frame costs one extra recognition and nothing else.
+///
+/// `hedgeAfter` 0.35 s: over 13,227 live worker recognitions the
+/// slowest was 493 ms, p99.9 221 ms, p99 179 ms.
+final class OCRWorkerPool {
+    static var hedgeAfter: TimeInterval = 0.35
+    static var hardDeadline: TimeInterval = 2
+    enum PoolError: Error { case noIdleWorker, allFailed }
+
+    let kind: String
+    var onEvent: ((String, [String: Any]) -> Void)?
+    private let clients: [OCRWorkerClient]
+    private var busy: [Bool]
+    private var preferred = 0
+    private let lock = NSLock()
+    private let background = DispatchQueue(label: "GTAOverlay.ocrpool", attributes: .concurrent)
+
+    init(kind: String, executableURL: URL) {
+        self.kind = kind
+        clients = [OCRWorkerClient(kind: kind, executableURL: executableURL),
+                   OCRWorkerClient(kind: kind, executableURL: executableURL)]
+        busy = [true, true]
+        for index in clients.indices {
+            clients[index].onRestart = { [weak self] kind, reason in
+                self?.onEvent?("ocr_worker_restarted",
+                               ["kind": kind, "slot": index, "reason": reason])
+            }
+        }
+        // Warm one at a time: several processes loading Vision's model
+        // at once on a freshly built binary made each first recognition
+        // take 10-25 s (bench, 2026-11-28 (Sat) 20:3x).
+        background.async { [weak self] in
+            self?.warm(0)
+            self?.warm(1)
+        }
+    }
+
+    deinit { terminate() }
+
+    func terminate() { clients.forEach { $0.terminate() } }
+
+    var pids: [Int32?] { clients.map(\.pid) }
+
+    /// Launch (if needed) and load Vision's model with a tiny frame, so
+    /// a takeover never pays the cold first recognition.
+    private func warm(_ index: Int) {
+        let context = CGContext(data: nil, width: 64, height: 64, bitsPerComponent: 8,
+                                bytesPerRow: 256, space: CGColorSpaceCreateDeviceRGB(),
+                                bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue)
+        if let image = context?.makeImage() {
+            // Generous: a cold model load must not be mistaken for a wedge.
+            _ = try? clients[index].send(op: .recognize, image: image, timeout: 60)
+        }
+        lock.lock(); busy[index] = false; lock.unlock()
+    }
+
+    private func claim(preferring first: Int?) -> Int? {
+        lock.lock(); defer { lock.unlock() }
+        let order = first.map { [$0, 1 - $0] } ?? [preferred, 1 - preferred]
+        for index in order where !busy[index] {
+            busy[index] = true
+            return index
+        }
+        return nil
+    }
+
+    /// Runs one request on `index` in the background; `done` gets the
+    /// reply (or nil on failure). After a failure the worker is
+    /// relaunched and warmed before it is offered again.
+    private func start(_ index: Int, image: CGImage,
+                       done: @escaping ([String: Any]?) -> Void) {
+        background.async { [weak self] in
+            guard let self else { return }
+            let reply = try? self.clients[index].send(op: .recognize, image: image,
+                                                      timeout: Self.hardDeadline)
+            done(reply)
+            if reply == nil {
+                self.warm(index)          // clears busy when warm
+            } else {
+                self.lock.lock(); self.busy[index] = false; self.lock.unlock()
+            }
+        }
+    }
+
+    /// One frame's recognition, with the hedge. Blocks the caller.
+    func recognize(_ image: CGImage) throws -> [String: Any] {
+        guard let first = claim(preferring: nil) else { throw PoolError.noIdleWorker }
+        let started = CFAbsoluteTimeGetCurrent()
+        let firstDone = DispatchSemaphore(value: 0)
+        var firstReply: [String: Any]?
+        let replyLock = NSLock()
+        start(first, image: image) { reply in
+            replyLock.lock(); firstReply = reply; replyLock.unlock()
+            firstDone.signal()
+        }
+        if firstDone.wait(timeout: .now() + Self.hedgeAfter) == .success {
+            replyLock.lock(); let reply = firstReply; replyLock.unlock()
+            if let reply { return reply }
+            // Failed fast (worker died): fall through to the other one.
+        }
+        guard let second = claim(preferring: 1 - first) else {
+            // No standby free: wait out the first request.
+            _ = firstDone.wait(timeout: .now() + Self.hardDeadline)
+            replyLock.lock(); let reply = firstReply; replyLock.unlock()
+            if let reply { return reply }
+            throw PoolError.allFailed
+        }
+        let secondDone = DispatchSemaphore(value: 0)
+        var secondReply: [String: Any]?
+        start(second, image: image) { reply in
+            replyLock.lock(); secondReply = reply; replyLock.unlock()
+            secondDone.signal()
+        }
+        _ = secondDone.wait(timeout: .now() + Self.hardDeadline)
+        replyLock.lock(); let reply = secondReply ?? firstReply; replyLock.unlock()
+        let waited = (CFAbsoluteTimeGetCurrent() - started) * 1_000
+        lock.lock(); preferred = second; lock.unlock()
+        onEvent?("ocr_worker_hedged", ["kind": kind, "from_slot": first, "to_slot": second,
+                                       "elapsed_ms": waited, "ok": reply != nil])
+        if let reply { return reply }
+        throw PoolError.allFailed
     }
 }

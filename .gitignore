@@ -4,10 +4,9 @@
 *.mov
 *.mkv
 
-# Game-derived corpus and dictionary data must stay outside this repository.
+# Raw corpus (OCR text gathered from play) must stay outside this repository.
+# Dictionaries, glossaries and slang data may be committed (note 2154, 2026-11-28).
 **/corpus/
-**/dictionary/
-**/dictionaries/
 *.jsonl
 *.gguf
 *.sqlite
