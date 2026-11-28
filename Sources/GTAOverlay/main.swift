@@ -2811,11 +2811,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
                                        priority: TranslationScheduler.Priority) async -> String {
         let lines = text.components(separatedBy: .newlines)
         var fixed: [Int: String] = [:]
+        // `rest` holds translation UNITS, not lines: consecutive prose
+        // lines are joined with spaces into one string and translated
+        // as one sentence (supervisor note 19:49). A phone bubble came
+        // in as seven OCR lines; sent with its line breaks, the model
+        // mirrored them and every phrase that crossed a line broke
+        // ("in / the back" -> 「後ろの方。」, "a change / of clothes" ->
+        // 「気分転換に何か」). The chip wraps the translation itself.
+        // Only the unit's first line maps to an output slot.
         var rest: [String] = []
         var restIndexOfLine: [Int: Int] = [:]
+        var openUnit: Int? = nil
         for (index, line) in lines.enumerated() {
             let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
+            if trimmed.isEmpty { continue }
             if let term = Self.lookupReadingTerm(trimmed) {
+                openUnit = nil
                 fixed[index] = term
             } else if Self.isTokenLine(trimmed) {
                 // A row of short all-caps labels (the wardrobe tab
@@ -2834,10 +2845,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
                         words.append(word)
                     }
                 }
+                openUnit = nil
                 fixed[index] = words.joined(separator: " ")
             } else {
-                restIndexOfLine[index] = rest.count
-                rest.append(line)
+                let label = Self.isStandaloneLabel(trimmed)
+                // A line that ends a sentence closes its unit: in a
+                // chat list the next line is another sender or
+                // message ("Cool, see you then." / "Lucia (Yolanda..."),
+                // and a sentence split at a line end loses nothing.
+                if let unit = openUnit,
+                   let last = rest[unit].last, ".!?…".contains(last) {
+                    openUnit = nil
+                }
+                if let unit = openUnit, !label {
+                    rest[unit] = Self.joinWrappedLine(rest[unit], trimmed)
+                } else {
+                    restIndexOfLine[index] = rest.count
+                    rest.append(trimmed)
+                    openUnit = label ? nil : rest.count - 1
+                }
             }
         }
         var translatedRest: [String] = []
@@ -2902,6 +2928,29 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
                                "fixed_lines": fixed.count,
                                "lines": lines.count])
         return joined
+    }
+
+    /// A short Title-Case label without punctuation ("Photo Studio",
+    /// "Little Cuba") stays its own unit instead of being joined into
+    /// the neighbouring prose.
+    static func isStandaloneLabel(_ line: String) -> Bool {
+        if line.contains(where: { ".,!?;:…\"".contains($0) }) { return false }
+        let words = line.split(separator: " ")
+        guard words.count <= 3 else { return false }
+        return words.allSatisfy { word in
+            guard let first = word.first(where: { $0.isLetter }) else { return true }
+            return first.isUppercase
+        }
+    }
+
+    /// Joins an OCR-wrapped line onto its unit: a hyphen split
+    /// ("some-" / "thing") closes up, anything else gets one space.
+    static func joinWrappedLine(_ unit: String, _ next: String) -> String {
+        if unit.hasSuffix("-"), let before = unit.dropLast().last, before.isLetter,
+           let first = next.first, first.isLowercase {
+            return String(unit.dropLast()) + next
+        }
+        return unit + " " + next
     }
 
     /// Button glyphs OCR reads beside a label ("X SET DESTINATION",
