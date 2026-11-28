@@ -43,4 +43,37 @@ final class SubtitleChangeDetectorTests: XCTestCase {
         XCTAssertNil(detector.observe("No!", at: 0.5))
         XCTAssertEqual(detector.observe("No!", at: 0.75), "No!")
     }
+
+    func testSecondLineAddedAfterFirstLineIsEmitted() {
+        var detector = SubtitleChangeDetector()
+        XCTAssertNil(detector.observe("A long subtitle line", at: 0))
+        XCTAssertEqual(detector.observe("A long subtitle line", at: 0.25), "A long subtitle line")
+        XCTAssertNil(detector.observe("A long subtitle line\na short second line", at: 0.5))
+        XCTAssertEqual(detector.observe("A long subtitle line\na short second line", at: 0.75),
+                       "A long subtitle line\na short second line")
+        XCTAssertNil(detector.observe("A long subtitle line", at: 1))
+    }
+
+    func testNoisyLongCaptionConfirmsAfterThreeRoughSightings() {
+        var detector = SubtitleChangeDetector()
+        XCTAssertNil(detector.observe("swas gonna pick up a payment last nigit snamdidnt\nmake IL", at: 0, confidence: 1))
+        XCTAssertNil(detector.observe("Tint orwas gonna pick lip a payment last piglin satadidn\nmake IL", at: 0.25, confidence: 1))
+        let emitted = detector.observe("as gonna pick up a payment last niel bas asad\nmake it", at: 0.5, confidence: 1)
+        XCTAssertNotNil(emitted)
+        XCTAssertTrue(emitted?.contains("gonna pick up a payment") ?? false)
+    }
+
+    func testDifferentCaptionsDoNotMergeIntoOne() {
+        var detector = SubtitleChangeDetector()
+        XCTAssertNil(detector.observe("Alpha bravo charlie delta echo", at: 0))
+        XCTAssertNil(detector.observe("Foxtrot golf hotel india juliet", at: 0.25))
+        XCTAssertNil(detector.observe("Kilo lima mike november oscar", at: 0.5))
+    }
+
+    func testBriefSpeakerLineCanBeEmittedFromOneFrame() {
+        var detector = SubtitleChangeDetector()
+        XCTAssertEqual(detector.observe("Jason: Donnie!", at: 1, confidence: 0.5),
+                       "Jason: Donnie!")
+        XCTAssertNil(detector.observe("Jason: Donnie!", at: 1.25, confidence: 0.5))
+    }
 }

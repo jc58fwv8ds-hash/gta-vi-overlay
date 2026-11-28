@@ -1,0 +1,378 @@
+# ChatGPTレビュー対応状況（2026-11-28）
+
+第1回レビュー（chatgpt-review-2026-11-28.md）の Phase 1〜5 に対する実装状況の正本。
+
+## Phase 1（P0 録画データ保護）— 完了
+- CaptureRecorder 状態機械（idle/recording/finishing）、finishWriting 完了確認、writer.status == .completed の場合のみ成功として返す。
+- applicationShouldTerminate で録画中なら終了を遅延し、停止完了後に reply。
+- finishRecording の nil 分岐で recording_failed を記録し「保存に失敗しました」を表示。
+- コーパス書き込みを throwing write に変更し、成功時のみ件数を加算（失敗は corpus_error）。
+- TranslationJob に generation を持たせ、入力停止後の遅延コールバックが旧字幕を出さないよう世代ガード。
+
+## Phase 2（並行処理の安全化）— 完了
+- DiagnosticLogger を専用シリアルキューで直列化、flush() を終了系に配線（項目14）。
+- VideoSource.latestFrame をロック保護（項目15）。CaptureSource の共有状態を stateLock 保護（項目7）。
+- 翻訳・読む Task のハンドルを保持し stopInput でキャンセル（項目8）。手動読むモード完了側に世代ガード（項目28 先行）。
+- 先行実施: 音声デバイスのフォールバック廃止（項目11）、audioConfigured の条件厳格化（項目22）、startedAt の順序（項目24）、実寸検証 capture_format_unexpected（項目23）、キャプチャ復旧上限3回＋抜き差し検出（項目18）。
+
+## Phase 3（リソースと長時間稼働）— 完了
+- CaptureRecorder アドミッション制御（項目6）、stop 時の2秒デッドライン排出（項目19）、音声欠落の数値化 droppedAudioSamples / audioDurationSeconds（項目10）。expectsMediaDataInRealTime は false のまま、理由をクラスコメントに明記（項目21）。
+- PlamoTranslator: serverLock で start/stop 直列化＋終了確認（項目12）、/v1/models 身元確認（30秒キャッシュ、項目13）、waitUntilReady 絶対期限30秒（項目25）、再起動失敗の診断記録（項目26）。
+- 録画時間・終了時刻の入力検証（項目31・38）、スナップショット名にミリ秒（項目32）、狭帯域OCR失敗の診断化 ocr_narrow_failed（項目35）。
+
+## 2026-11-28 08:56 ユーザー報告群への対応 — 完了（ビルド検証済み）
+- 原因: (a) fingerprintMatches の完全一致 Jaccard が半透明メニュー背後のOCR揺れで両方向に誤判定し、消去→再翻訳→再表示の約6秒周期ループ＋字幕の後回し。(b) 全画面OCRの無制限な再投入で41本滞留し Vision 競合→字幕OCR死亡→映像凍結。(c) 指示スキャンが「2回安定待ち」で短命ポップアップに間に合わない。
+- 修正: 全画面OCRの同時実行ゲート screenOCRInFlight（ウォッチドッグでは解除しない）、OCR入力を幅1280pxへ縮小、fingerprintMatches を重なり係数へ変更、自動表示の再検証は翻訳ブロック単位のフィンガープリントで実施、自動読むは字幕到着で中断（reading_auto_aborted）、8語以上の指示文は即翻訳。
+
+## Phase 4（字幕・読むモードの品質保証）— 完了（ビルド検証済み、2026-11-28 09:16）
+- 項目30: beginInput で全カウンタ（detected/displayed/translated/failed/discarded/late）をリセット。
+- 項目29: displayedLines は subtitlesEnabled で実際に表示したときだけ、表示した翻訳テキストの行数で加算。
+- 指標分離: translatedLines を成功した翻訳の実ライン数として配線し、summary に translated_lines / late_lines を追加。
+- 項目16: pending 上限24。超過時は最古ジョブを落として lateLines に加算し translation_dropped_late を記録。
+- 項目27: 読むモードのパネルで翻訳失敗ブロックに「（翻訳できませんでした）」を表示し、失敗行が消えないようにした（オーバーレイ側は従来通り空訳を除外）。
+- 項目36: appendCorpus で日付が変わっていたらハンドルを閉じて当日ファイルを開き直す（corpusDateStamp で管理）。
+- 項目37: 表示後0.4秒の待機は検証済み。新規検出時のみ割り込む設計（translating は表示時点で解除済み）で、古い到着が待機を飛ばす経路はない。コード変更なし。
+- 項目41: SubtitleChangeDetector.matchesCurrent に保守的ルールを追加。2行以上のブロックで、現行ブロックのどの行ともあいまい一致しない行があれば「変更あり」として扱う。既存テスト9件は全て合格を維持。
+- 項目42（ScreenOCR カラム判定）・項目35（狭帯域OCR診断）は先行実施済み。
+- 検証: swift test 9/9 合格、swift build 成功（TEST_EXIT=0 / BUILD_EXIT=0）。警告は既存の Sendable 系のみ。
+
+## Phase 5（性能最適化・責務分離）— 判断を記録して完了
+- 項目44（Swift 6 厳格並行性）: 警告510件をベースラインとして計測済み（全文は /tmp/gta-strict.txt、5,185行）。@unchecked Sendable の一括適用はしない方針（レビュー禁止事項）。段階的な削減は今後の課題。
+- 項目39（AppDelegate 分割）: 第一段階の CorpusWriter 抽出は見送り。理由: Phase 4 までの変更がまだ実機で長時間稼働の裏取りを終えていない（バンドル再起動は収集モードのプレイを妨げないため保留中）ため、安定確認前に責務分割のリファクタを重ねるリスクが見合わない。実機で新ビルドの安定が確認できてから着手する。
+- 項目40（VideoSource の AVPlayerItemVideoOutput / AVAssetReader 化）: 見送り。VideoSource は測定用ツールであり、検証済みOCRパイプラインを変更するリスクが見合わない（P3）。
+- 項目43（スナップショットの時刻対応）: 見送り（P3）。項目32でファイル名の衝突は解消済み。
+- 受入試験チェックリスト20項目のうち、3時間録画などの長時間系は現時点で未検証。短時間の録画確認（--record-test）は次回バンドル再起動時に合わせて実施する。
+
+## バンドル反映について
+Phase 4 までの全変更はソース＋ビルド検証まで完了。再起動を伴うバンドル反映は、実行中セッション（日本語版プレイの収集モード記録）を妨げないため保留しており、次回起動時にまとめて効く。
+（2026-11-28 09:44 の再起動で反映済み。以後の変更も各節の通り再起動で反映している。）
+
+## 第2回レビュー（2026-11-28）と Phase 1R〜3R
+第2回レビュー全文は docs/chatgpt-review-2026-11-28-2.md。判定: Phase 1＝要再修正、Phase 2〜4＝部分合格、リリース判定は「条件付き継続開発」。残存問題は統合して P0 3件・P1 11件・P2 14件・P3 19件。推奨順序は Phase 1R（録画の安全）→ 2R（非同期の安全）→ 3R（長時間稼働）→ 4R（翻訳表示品質）→ 実機受入試験。
+
+### Phase 1R（録画の安全）— 完了・反映済み（2026-11-28 11:00、セッション 1EFA6019）
+- P0-01: CaptureRecorder.stop() を合流型に再構成。finishing 中の追加停止要求は stopCompletions に積まれ、finishStop が全員に同じ結果を配る。あわせて hasUnfinishedRecording（state != .idle）を導入し、applicationShouldTerminate のガードを isRecording から切り替えた（10:41 先行）。
+- P0-02: 停止経路を CaptureSource.stopRecorderInternally に一元化（入力 teardown と切断オブザーバが使用）。保存できたら onRecordingFinished で成功として報告し、main.swift 側は applyRecordingResult に集約。
+- P0-03: アドミッションに世代分離（admitVideo/admitAudio が世代タグを返し、append は世代一致時のみ取り込む）。finishStop のカウンタ読みは admissionLock 下。
+
+### Phase 2R（非同期の安全）— 完了・反映済み（2026-11-28 11:10、セッション 750D526A）
+- P1-01: 手動読む translateScreen を全画面OCR共通ゲート（takeScreenOCRGate/releaseScreenOCRGate）に通し、使用中はステータス表示して破棄。
+- P1-02/P1-03: 手動・自動とも inputGeneration をOCRディスパッチ前に取得。旧入力の完了は結果を捨てるだけで新入力の状態に触らない。busy フラグのリセット責任は stopInput に移管し、stopInput で readingTask/autoReadTask/instructionTask を全てキャンセル＋autoReadGeneration を進める。
+- P1-04: 自動読む・指示の翻訳 Task を保持（autoReadTask/instructionTask）し、ウォッチドッグ発火時もキャンセル。
+- P1-07: 指示の表示直前に instructionCandidateText との一致も要求し、翻訳中に画面から消えた指示は遅れて表示しない。
+
+### Phase 3R（長時間稼働）— 完了・反映済み（2026-11-28 11:22、セッション 9A941FA2）
+- P1-08: PlamoTranslator のロックを serverLock に一本化（restartLock 廃止）。identityVerifiedAt は同期ヘルパ経由。stop() は SIGTERM 2秒→SIGKILL へ escalate し、終了未確認なら server_stop_unconfirmed を記録。
+- P1-09: 身元判定を alias「plamo-3-translate」の完全一致に変更。モデル一覧が取得できない場合は自前プロセスが生きている時だけ続行し、死んでいる時は foreignServer で fail-closed。鮮度判定は自前プロセス実行中のみ有効（死亡したら次回必ず再検証）。
+- P1-10: CaptureRecorder が最初の音声バッファの format description から実サンプルレートを取得して audioDurationSeconds を計算。firstAudioPTS/lastAudioPTS から Result.audioSpanSeconds を追加し、span − 実尺 > 1秒なら recording_audio_gap（途中欠落）として記録。実測のボード入力は 48kHz のため現行挙動は不変。
+- P1-11: 復旧予算の回復を「フレームが10秒連続で流れたら」に変更（capture_restart_budget_refilled を記録）。再接続時の再起動も同じ予算（上限3回）を共有。上限到達時は CaptureError.restartExhausted を UI エラー経路へ流し、ユーザー通知＋入力停止まで行う。
+- 検証: TEST_EXIT=0（9/9）/ BUILD_EXIT=0 / VERIFY_EXIT=0。新セッションで capture auth 3/3・1080p settle・OCR/音声/映像ハートビート正常を確認。
+
+### 未対応（Phase 4R 以降）
+- P1-05（共通スケジューラー）: 将来課題。P1-06 の残り（再検証フィンガープリントの対象範囲）。P2 14件（特に P2-08 カラム優先ブロック化、P2-09 位置つき重複排除）。実機受入試験26項目。
+
+## その他の修正（2026-11-28、レビュー外の実地対応）
+- 09:56 全画面オーバーレイ: 3窓のレベルを .screenSaver へ引き上げ、全画面入出で alignOverlay、最小化ガード。
+- 10:07 疎なメニュー対応: 自動読む発動条件を1ブロック・30文字へ緩和、消去判定を fingerprintRetained（残存率0.5）に分離。
+- 10:11 外来語・語義対策: few-shot に WARDROBE/Watches を追加、correctKatakana 補正表を新設、reading-terms に wardrobe/watches/leave 系を追加。
+- 10:20 ゲート復旧＋チップ配置再設計＋行落ち対策（ただしゲート復旧だけでは再ハング時に回復しないことが 10:26 に判明）。
+- 10:36 字幕消失の根本修正: applicationDidResignActive の orderOut を廃止し、OverlayWindow.show() に不可視時の自己復旧（orderFrontRegardless）を追加。真因はアプリが非アクティブになると字幕窓が消え、再表示経路が無かったこと。
+- 10:41 残留の恒久対策: healthTick（2秒間隔）で読む表示・指示チップのTTL（再検証/スキャンが15秒止まれば自動消去）、全画面OCRが90秒無完了なら録画中でない限りアプリが自己再起動（app_self_relaunch、10分クールダウン）。ゲート復旧閾値は45秒、消去の不一致閾値は2回に調整。
+- 11:23 字幕消失修正の実地確認: VS Code 前面（FreeCapture 非アクティブ）で displayed が overlay_visible=true（遅延約122〜126ms）を確認。確認項目は完了。
+- 11:34 翻訳品質トラック第1弾: 金額・時計・@ハンドルだけの行を翻訳前に落とす機械トークン判定を isUIFragmentLine と isNoiseFragment の両方に追加。few-shot に Exit→「出る」、I flushed that toilet→「トイレを流しちゃった」の2組を追加（計7組）。
+- 11:46 第3回レビュー最優先 P0-01 の残存分を修正: 入力切替やプレビューを閉じた後に切り離された録画の保存が、アプリ終了抑止（applicationShouldTerminate）と自己再起動ガードの対象外だった。CaptureRecorder にプロセス全体の未完了録画レジストリ（開始で登録、停止結果の配布で解除）を追加し、両ガードをレジストリ参照に変更。終了時はレジストリが空になるまで .terminateLater で待つ。
+- 11:46 字幕の焼き込みを実装（ユーザー指示）: 録画中、画面に表示中の字幕テキストを CaptureSource がフレーム下部へ合成してからレコーダーへ渡す。合成は録画用コピーだけに行い、OCR・プレビューの元フレームには触らない（焼いた文字が字幕帯OCRへ逆流しないため）。停止時に recording_subtitles_burned（フレーム数）を記録。実地確認はセリフのある録画でのフレーム抽出待ち。
+- 第3回レビュー（2026-11-28 11:2x 送信）: Phase 1R/2R/3R はすべて「部分完了」、Phase 4R は条件付き着手可、リリース判定は条件付き継続開発。最優先は上記 P0-01 の残存分（対応済み）。全文は docs/chatgpt-review-2026-11-28-3.md（56,430バイト）に保存済み。
+
+## 第3回レビューの残存課題と今後の順序（2026-11-28）
+- P0-01（未完了録画の所有権・終了抑止）: 11:46 のレジストリ方式で対応済み。自己再起動ガードも同じレジストリ参照に変更済み（NEW-01 の録画中断分は解消）。残る NEW-01 の後半（自己再起動時のリソース解放順序）は Phase 3R.1 で対応。
+- P0-02（録画結果の一意な確定）: 未対応。1) stopInput で旧 CaptureSource が解放されると [weak self] 経由の結果通知が消失する 2) 手動停止と内部停止が合流すると同じ結果が二重に適用され得る 3) 旧録画の結果が新しい録画のタイマー・状態を上書きし得る。対策は recordingID を Recorder から CaptureSource、AppDelegate、保存結果まで通し、ID ごとに一度だけ・現行録画にだけ状態適用する。
+- Phase 1R.1（必須・次工程の前提）: P0-02、録画受付の遮断（admit が .recording 状態を見ていない＝旧 P0-03 の残存、重要度は P1 に低下）、保存中 UI 状態（NEW-05）。
+  - 対応済み（2026-11-28 12:18 反映、セッション A81999CF、テスト9/9・署名検証通過）。recordingID を Recorder（start で採番、Result に同梱）→ CaptureSource（lastRecordingID）→ AppDelegate（currentRecordingID／settledRecordingIDs 最大16件）まで通した。結果の適用は ID ごとに一度だけ、別録画の結果はログとステータス表示のみで現行録画のタイマー・状態に触らない。CaptureSource の停止コールバックは強参照に変更し、レジストリは Recorder 自身を強保持するよう変更（切り離された Recorder が保存完了前に解放されない）。admit は admissionOpen（start で開き stop 要求で閉じる）を必須化。UI は待機中／録画中／保存中の3状態（保存中はボタン無効化＋「録画を保存しています…」）。終了時の停止結果も applyRecordingResult 経由に統一。実機受入（入力切替直後の Cmd+Q 等）は受入試験34項目側で未検証。
+- Phase 2R.1（必須）: OCR ゲートの強制解除をやめ、異常時は新規投入を止める（P1 優先1）。完了側の世代確認をヘルス時刻・busy 更新より先に行う（NEW-04＝P1 優先2）。OCR 失敗を成功ハートビートにしない（NEW-03＝P1 優先4、try? の握り潰しをやめ do/catch で区別）。指示の3状態分離（Candidate/Translating/Displayed、P1 優先7）。翻訳 Task のキャンセル伝播（P1 優先8、Plamo の HTTP 要求自体を止める）。字幕最優先スケジューラー（P1-05＝P1 優先9）。チップ単位の再検証（P1 優先10）。onEnd の世代ガード（P2 優先5）。
+- Phase 3R.1（必須）: Plamo 身元確認（start() 直後の identityVerifiedAt 設定を廃止し初回確認を必須化、取得不能時は fail-closed、serverGeneration で世代分離＝P1 優先3・11）。復旧予算の連続性判定（10秒間の継続到着を確認、isRunning のまま映像停止するケースのヘルスチェック追加＝P1 優先6）。自己再起動のリソース解放順序（旧プロセスがデバイスとポートを解放してから新プロセスを起動＝P1 優先12）。
+- Phase 4R: 疎なメニューの消去・再翻訳ループ修正を最初に（NEW-02、10:02 の変更で発動条件だけ緩めて消去側の旧条件 <3 を残した不整合）。続いてカラム優先ブロック化（P2-08）、位置つき重複排除（P2-09）、字幕キューの再試行経路統一と有効期限（P2-01 改）、字幕優先制御。
+- その後、受入試験34項目（レビュー第11節）から Phase 5。
+- Phase 2R.1 対応済み（2026-11-28 12:42 反映、セッション B778D532、テスト9/9・署名検証通過）。ゲートは45秒超で screen_ocr_stalled を記録するだけで解放しない方式に変更（noteScreenOCRGateAge）。完了処理は3経路とも「ゲート解放→世代確認→成功記録・状態変更」に統一し、失敗は screen_ocr_failed として記録して成功時刻を刻まない（NEW-03／NEW-04）。指示は instructionTranslatingText で候補／翻訳中／表示中の3状態を分離し、消えた指示は翻訳ごとキャンセル。キャンセルされた字幕ジョブは再試行・失敗計上せず、読むモードの翻訳もキャンセルで打ち切る。自動読むのウォッチドッグは翻訳開始時点を起点に変更（OCRと翻訳の時間分離）。onEnd は世代ガード付き。字幕最優先スケジューラー（P1-05）はロードマップどおり Phase 4R の字幕優先制御で扱う。競合条件の実機受入は受入試験34項目側で未検証。
+- 翻訳品質トラック第2弾（同ビルドに同梱）: 武器拾得プロンプト「+ L1 KLOSE K17 PISTOL」の字幕漏れ5件を受け、isUIFragmentLine の Title-Case 判定の語数上限を4→6に変更（句読点のあるセリフは引き続き除外）。few-shot に3組追加（計10組）: Don't let 'em steal nothing→「何も盗ませるな」、show them what's up→「思い知らせてやれ」、cops are a speed dial away→「警官はワンコールで来るんだから」
+- Phase 3R.1 対応済み（2026-11-28 12:57 反映、セッション C9BE814E、テスト9/9・署名検証通過。初回翻訳が新しい身元確認を通過して表示されることを確認済み）。Plamo 身元確認: start() の identityVerifiedAt 直接設定を廃止し、serverGeneration（起動・停止で加算）と確認世代を導入。一覧取得不能時は翻訳を送らない fail-closed に変更（従来は自前プロセス生存中は免除）。stop() は終了未確認ならハンドルを保持。復旧予算: 消費と回復を単一ロックの claimRestartBudget／noteFrameForBudget に集約し、回復条件を「10秒間・2秒超の途切れなし・60フレーム以上」に厳密化。isRunning のまま映像停止するケースは実行エラー経路（通知が正）と再接続経路（フレーム流通中なら何もしない）で復旧対象化。自己再起動: 後継起動前に stopInput でキャプチャを解放し、起動失敗時は自入力を再開。翻訳サーバーは終了処理（applicationWillTerminate）で止まる一方向仕様のため引き継ぎ対象外とし、後継側のヘルスチェック＋再起動で吸収する。競合条件の実機受入は受入試験34項目側で未検証。
+- Phase 4R 対応済み（2026-11-28 13:05 反映、セッション B287E139、テスト9/9・署名検証通過。新セッション冒頭で読むモード自動表示9回・詰まりなしを確認）。①NEW-02: maybeAutoRead の消去条件を発動条件と整合（blocks が空または totalChars < 30 のときだけ消去）。同じ疎なメニューが表示中なら再検証側に委ね、消去・再翻訳ループを解消。②P2-08 カラム優先ブロック化: ScreenOCR は行を先にカラムへ振り分け（x範囲の重なりが狭い方の50%以上）、カラム内を縦ギャップ0.028でブロック化。読み順はカラム単位（左→右、各カラム内は上→下）。③P2-09 位置つき重複排除: 同一テキストでも中心位置が0.05以上離れていれば別項目として残す。④P2-01: 字幕キューの投入を enqueueTranslationJob に一元化し、新規・再試行とも上限24と有効期限20秒（超過は translation_dropped_late に reason=expired／queue_cap を付けて記録）。⑤P1-05 字幕優先ゲート: 読むモードの全経路が通る translateReadingBlock の入口（全体翻訳前と行単位フォールバックの各行）で、字幕キューが空き字幕翻訳が終わるまで待つ waitForSubtitlePriority を追加。2カラムメニューの実地確認と競合条件の実機受入は未検証。
+
+## 第4回レビューの結果と今後の順序（2026-11-28）
+- 判定: Phase 1R.1／2R.1／3R.1／Phase 4R はすべて「部分完了」、Phase 5 は延期、リリース判定は条件付き継続開発。評価された改善: 未完了録画の強参照保持、録画ID導入、OCRゲート強制解除の廃止、身元確認の必須化、復旧予算の原子化。総括として、問題の中心は個々の処理から「複数の処理が交差したときの所有権・要求ID・状態遷移の管理」へ移った。
+- 新規 P0（1件のみ）: 録画失敗時の ID 消失・二重確定・旧録画による新録画状態の破壊。成功時は ID で保護されたが、失敗時（result == nil）は ID ガードの外側にあり、切り離された旧録画の保存失敗が新しい録画のタイマー消去・状態リセットを引き起こしうる。対策: 結果型を RecordingOutcome（saved／failed(id:reason:)）に統一し、単一の受け取り関数で「ID取得→確定済みなら終了→確定→診断記録→現行録画のときだけタイマー・UI変更」の順序を保証する。
+- P1 残存: 旧字幕 Task による新入力の翻訳状態変更（processNextTranslation の世代不一致経路で translating を触る）、Plamo 身元確認の世代競合（stampIdentity の Bool 化）、fail-closed 後の恒久的な翻訳不能（health 正常・models 失敗時に復旧経路がない）、OCR ゲート永久占有時の復旧不能（R4-01。録画中・収集中は自己再起動が抑止され、読むモードが録画終了まで復旧しない）、自己再起動の引き継ぎ順序（NEW-01 残存。停止完了確認→サーバー解放→後継起動、失敗時は双方復旧）、無通知の映像停止を検出する独立ヘルスチェック、P0-01 残存（deliverStopResult の登録解除→配布の順序と、結果通知まで含めた終了保証）、P0-03 残存（admissionOpen を stop 要求時点で閉じる）、要求世代の検証位置（busy・フィンガープリント・翻訳中断より先に統一）、指示の ABA 競合（instructionRequestID の導入、空の翻訳結果を表示済みにしない）、verifyIdentityIfStale の try? によるキャンセル嚥下。
+- Phase 4R の残存: 字幕優先ゲートは共通スケジューラーではない（TranslationScheduler の導入を推奨。優先順位は字幕＞指示＞手動読む＞自動読む。単語別翻訳の迂回経路も一元化する）。字幕有効期限は投入時・取り出し時・表示直前の3箇所で検証する。カラム判定は横長見出しの橋渡し対策、重複排除は IoU ベースへ。
+- 焼き込みへの所見: 設計（録画コピーのみ合成、OCR への循環防止）は適切と評価。残件は burnedSubtitleFrames のスレッド安全性と録画ID管理（R4-05）、焼き込み有効時の録画ドロップ率・メモリ・長時間バッファの実測（R4-06）。診断のフレーム数は保存 MP4 に字幕が含まれる証明にはならない、との指摘あり。
+- P2 群の残存: DiagnosticLogger のキュー上限・バッチ同期・終了順序、コーパスの末尾 JSONL 検証・隔離と永続化（P2-13／14 は未対応）、単調増加時計への移行、キャプチャ実寸と Writer 設定の4値照合、保存 MP4 のトラック・実尺・AV 同期検証、録画開始前の音声破棄の計数（P2-02 未対応）。
+- 推奨ロードマップ: Phase 1R.2（録画結果の最終確定。P0 解消が必須条件）→ 2R.2（非同期要求管理の最終補修）→ 3R.2（異常復旧の完成）→ 4R.1（翻訳品質と長時間稼働対策）→ 実機受入試験（第3回34項目＋第4回追加12項目）→ Phase 5。
+- 第12節の対応指示ドキュメントは docs/chatgpt-review4-instructions.md に verbatim 保存済み（5,568バイト）。回答全文の verbatim 保存は未完（経緯は docs/chatgpt-review-2026-11-28-4.md）。本節が判定・残存課題の記録として正本。
+- Phase 1R.2 コード適用済み（2026-11-28、ビルド確認は承認待ちで未実施）。CaptureRecorder に Outcome 型（saved／failed(id:reason:)）を導入し、Result? の nil 失敗表現を全廃。配布は deliverOutcome に一元化し、順序を「配布→レジストリ解除」に変更（項目7）。stop() は受付時点で closeAdmission を同期実行（項目5＝P0-03 残存対応）。finishWriting の無応答を60秒で検出する recording_finish_stalled を追加し、アプリ側はステータス表示でユーザーへ知らせる（項目8）。CaptureSource の停止2経路は Outcome をそのまま転送し、失敗時は結果側の録画IDを onRecordingFailure へ渡す。main.swift は applyRecordingOutcome に一本化し、成功・失敗とも ID プレリュード（確定済みは無視、現行でなければ detached としてログのみ）を通す。finishRecording の nil 用シムは廃止。項目9（保存中UI）は 1R.1 の isRecordingFinishing（レコーダー状態機械への問い合わせ）で充足しているため変更なし。静的確認: 旧シンボル（deliverStopResult／applyRecordingResult／nil 完了）の残存なし。残りはテスト・ビルド・署名・再起動確認と、競合条件の実機受入（受入試験側）。
+
+## 翻訳品質トラック 第3弾（2026-11-28 14:3x、コード適用済み・ビルド未確認）
+
+現行セッション E9224C1F（13:36〜14:28、約52分）の診断ログをマイニングした。検出84件→表示84件、翻訳エラー0件、遅延破棄0件、表示遅延139〜284ms。読むモード自動表示254回、指示表示11回、UI断片の遮断42件。録画イベントはまだ0件（焼き込みの実地確認は録画待ち）。なお前任セッション B287E139 と A0AD7CC3 はそれぞれ 13:26・13:36 に終了しており、自己再起動（screen_ocr_stalled）による回復とみられる。現行セッションではストール・再起動とも0件で安定している。
+
+誤訳として確認できた2件を few-shot に追加した（10組→12組）。①「Cop: Beat it.」が「やっちまえ」と訳されていた（正しくは立ち去れの意）→「警官：失せろ。」を例示。②「Cop: Hey! Wanna stop with the horn?」が「クラクション鳴らすか？」と意味が反転していた →「警官：おい！クラクション鳴らすのやめろ！」を例示。軽微として記録のみにしたもの: 「You want an obstruction charge?」→「妨害罪で訴えたいのか？」（「捕まりたいのか」がより自然）。反映は次回ビルド（1R.2 と同時）で行う。
+
+### 第3弾の追加（2026-11-28 14:3x、監督チェック 14:12 回の誤訳5件のうち残り3件）
+
+14:12 回のチェックで挙がった残りの誤訳3件にも few-shot を追加した（12組→15組）。①「That money clean.」→「その金はきれいに。」（clean＝正規の金を副詞と誤訳）→「その金はクリーンだ。」を例示。②「Cluck... cluck-cluck...」→「カチッ…カチッカチッ…」（鳴き声の擬音をクリック音と誤訳。コードのコメントには cluck の修正済みとあるが実地では再発していた）→「コケコッコー…コケコッコー…」を例示。③「he's gotta cluck」→「あいつはノックしなきゃな？」（cluck を knock と誤読）→「あいつはコケコッコーと鳴かなきゃな。」を例示。同じ回で地図の地名「Shoeless Keys」が指示チップに表示された件は、地図見出しと同じ欠陥の系統で、14:33 に適用した looksLikeInstruction の修正（小文字始まりの単語を要求）で同じく弾かれる。反映は次回ビルド（1R.2 と同時）。
+
+### 地図見出しの指示チップ化（2026-11-28 14:3x、コード適用済み・ビルド未確認）
+
+監督チェック 13:52 回で再発が確認された。地図画面の見出し「JASON & LUCIA MAP BRIEF PROGRESS / Grassrivers / South Vice-Dale County」が指示チップとして翻訳・表示され、「MAP BRIEF PROGRESS」→「地図 簡易予報」は誤訳。原因は looksLikeInstruction の判定が「小文字を含む単語が2つ以上」だけで、Title Case の地名・見出しも通してしまうこと。修正: 文であることの条件に「小文字で始まる単語が1つ以上あること」を追加した（指示文には必ず to／and／the のような小文字始まりの単語がある。見出し・地名は全単語が大文字始まり）。ネームカード（Uncle Donnie 等）は別経路の looksLikeNameCard で扱うため影響なし。同じ回で RECENTER L3 を「RECENTER 13」と誤読して翻訳失敗が3件続いた件は、表示には出ていないため記録のみ（字幕側の UI 断片フィルタでは短いボタン表記がすり抜ける系統。次弾で検討）。
+
+## 1R.2・品質第3弾・地図見出し修正の反映（2026-11-28 14:37）
+
+sign-build で TEST_EXIT=0（9/9）・BUILD_EXIT=0・VERIFY_EXIT=0。新セッション AE8524ED（PID 56146）で稼働開始し、冒頭で許可3/3・1920×1080 settle（restart:false）・input_ready・読むモード自動表示を確認した。警告は既存の型のみで新規なし。このビルドには Phase 1R.2（Outcome 型への統一ほか）、翻訳品質第3弾＋追加3件（few-shot 15組）、地図見出しの指示チップ化の修正（looksLikeInstruction への小文字始まり単語の要求）がすべて含まれる。競合条件の実機受入は引き続き未検証（受入試験側）。
+
+第4回レビューの回答全文の verbatim 保存は、最終確認でもクリップボードがキャンバス文（5,568バイト）のまま変わらなかったため、未完のまま確定とする。判定と残存課題の正本は本書、対応指示は chatgpt-review4-instructions.md（verbatim 保存済み）、経緯は chatgpt-review-2026-11-28-4.md に記録済み。次工程は Phase 2R.2（設計メモ phase2r2-design-2026-11-28.md）。
+
+## Phase 2R.2 コード適用（2026-11-28 14:4x、ビルド確認待ち）
+
+設計メモ phase2r2-design-2026-11-28.md の A〜E をすべてコード適用し、Mac ソースを VM へ upload して静的確認済み。
+
+- A. 字幕 Task の世代不一致経路: processNextTranslation の do/catch 両方の完了側ガードを「何も変更せず return」に変更（旧 Task が新入力の translating フラグを倒す経路を遮断）。
+- B. 自動読むの要求世代の検証位置: autoReadTask 完了側で autoReadGeneration ガードを busy 解除・フィンガープリント処理より前へ移動（ガードは1箇所のみになったことを grep で確認）。
+- C. 指示の要求ID: instructionRequestID を新設（開始・候補消失のキャンセル・stopInput・TTL 消去で加算）。完了ガードは要求ID一致＋候補の画面残存チェックに変更し、promptMatches は同一性判定から外した。空の翻訳結果では instructionShownText を設定せず instruction_translation_empty を記録する。
+- D. OCR ゲートの保留復旧: screenOCRRecoveryPending を新設。healthTick で再起動が抑止される（録画中・未完了録画あり・ミュート）間は、実際にストールしている場合のみ保留を立てて screen_ocr_recovery_pending を一度だけ記録し、抑止が解けた tick で（10分クールダウン尊重）再起動を実行する。自然回復した場合は保留を自動で下ろす。
+- E. 身元確認のキャンセル伝播: verifyIdentityIfStale の URLSession 呼び出しを do/catch 化し、CancellationError と URLError.cancelled は CancellationError として再送出、それ以外の失敗は従来どおり fail-closed。waitUntilReady のループ先頭にも Task.isCancelled 確認を追加。
+
+未実施: swift test／ビルド／署名／再起動確認（次の sign-build で 1R.2 のときと同じ手順で確認する）。
+
+### Phase 2R.2 反映（2026-11-28 14:49）
+
+sign-build で TEST_EXIT=0（9/9）・BUILD_EXIT=0・VERIFY_EXIT=0。新セッション 5A19A4CA（PID 59267）で稼働開始し、冒頭で許可3/3・1920×1080 settle（restart:false）・input_ready を確認した。警告は既存の型のみで 2R.2 由来の新規なし。次工程は Phase 3R.2（設計メモ phase3r2-design-2026-11-28.md）。
+
+## Phase 3R.2 コード適用（2026-11-28 14:5x、ビルド確認待ち）
+
+設計メモ phase3r2-design-2026-11-28.md の A〜D をすべてコード適用し、3ファイルを VM へ upload して静的確認済み。
+
+- A. stampIdentity の Bool 化: 世代が進んでいたら刻印せず false を返し、verifyIdentityIfStale は server_identity_stale_generation を記録して foreignServer で失敗する。
+- B. fail-closed 後の復旧経路: 身元確認の失敗種別（unverified／mismatch）と連続回数を serverLock 保護で保持。ensureServer は health 正常・unverified が3回連続・10秒スロットル可のときだけ自前プロセスを再起動して一度だけ検証し直す。mismatch（他人のサーバー）は再起動で取り合わず fail-closed のまま。再起動は stop() の終了処理を killOwnedProcessLocked として切り出して共用し、terminated を立てない restartOwnedProcess で行う。
+- C. 独立した映像ヘルスチェック: 再起動手順を restartSessionLocked に一本化（runtime error／再接続／ヘルスチェックの3経路が共用）。CaptureSource.recoverIfFramesStalled() を新設し、healthTick（2秒間隔）から毎回呼ぶ。無通知の映像停止（isRunning 固着・フレーム途絶）を capture_health_stalled として記録し、同じ復旧予算で再起動する。一度もフレームが来ていない入力は対象外（起動ウォッチドッグの領分）。
+- D. 自己再起動の引き継ぎ順序: ①executableURL を stopInput の前に確認（nil なら app_self_relaunch_failed を記録して中止、入力は無事）②stopInput() ③CaptureSource.whenStopped でセッション停止の完了を確認（最大5秒）④translator.stopForHandover() で翻訳サーバーを停止（終了扱いにしないので、後継の起動に失敗して自入力に戻った場合は ensureServer の再起動経路で復活する）⑤後継を起動、失敗したら startCapture で自入力を復旧 ⑥成功したら1秒後に terminate。③〜⑤はバックグラウンドキューで直列に実行する。
+
+### Phase 3R.2 反映（2026-11-28 14:54）
+
+sign-build で TEST_EXIT=0（9/9）・BUILD_EXIT=0・VERIFY_EXIT=0。新セッション 32D2DB8C（PID 60932）で稼働開始し、冒頭で許可3/3・1920×1080 settle（restart:false）・input_ready を確認した。警告は既存の型のみで 3R.2 由来の新規なし。次工程は Phase 4R.1（設計メモ phase4r1-design-2026-11-28.md、対象A〜I、推奨順序 B→I→G→E→F→C→D→A→H）。
+
+## Phase 4R.1 コード適用（2026-11-28 15:0x、ビルド確認待ち）
+
+設計メモ phase4r1-design-2026-11-28.md の A〜I を推奨順序（B→I→G→E→F→C→D→A→H）で全てコード適用し、6ファイルを VM へ upload して静的確認済み。
+
+- B. 字幕有効期限の3箇所検証: 取り出し時（expired_at_dequeue、落としたら次のジョブへ）と表示直前（expired_at_display）を追加。投入時の検証は既存。
+- I. 焼き込みカウンターの排他: burnedSubtitleFrames の全アクセスを専用 NSLock 経由にし、recording_subtitles_burned に recording_id を追加。
+- G. 単調増加時計: CaptureRecorder の排出デッドラインと PlamoTranslator の起動デッドラインを CACurrentMediaTime() ベースへ（ログ・日付系は Date() のまま）。
+- E. DiagnosticLogger: 滞留上限2048（低優先を落として logger_dropped を100件ごとに記録、recording_*・*_failed・app_self_relaunch は落とさない）、synchronize() のバッチ化（1秒間隔または64件ごと、重要レコードは即時）、close() 新設（applicationWillTerminate は flush から close へ）。
+- F. コーパス: 開く際に末尾64KBを検証し、改行で終わらない断片は corpus-quarantine-<日付>.log へ退避して切り詰め（corpus_quarantined 記録）。書き込みは32件ごと／5秒ごとに synchronize。書き込みエラー時は一度だけ開き直して再試行し、それでも失敗したら corpus_error を記録して収集を停止する。
+- C. カラム判定: 行幅中央値の1.6倍超の行は見出しとして単独ブロック化しカラム判定に使わない。カラム所属は x 重なりに加えて左端がカラム左端中央値から0.03以内を要求。断片結合は結合幅が中央値の1.6倍を超える場合は行わない。
+- D. 重複排除の IoU 化: 同一テキストかつ（IoU ≥ 0.3、または中心距離が小さい方の矩形の高さの半分未満）。再検証フィンガープリントは「行テキスト＋量子化したブロック中心（1/20）」の組に変更（手動・自動・指示・再検証の全構築箇所）。
+- A. TranslationScheduler: Plamo への実リクエストを優先度付きゲートで一元管理（字幕＞指示＞手動読む＞自動読む、同順位 FIFO、解放時は最高優先度の待機者を continuation で1つだけ起こす）。waitForSubtitlePriority（100msポーリング）は廃止。読む側は呼び出し単位で取得・解放し、最大待機30秒、キャンセル時は待機列から外れる。
+- H. 実寸照合と MP4 検証: recording_configured に expected_width／expected_height を追加。録画中は実バッファ寸法を期待と比較し、違えば capture_dimension_mismatch を一度だけ記録。.saved 受領後はクリティカルパス外の Task で AVURLAsset からトラック構成と両トラックの尺を読み、recording_verified／recording_verify_failed を記録する。
+
+### Phase 4R.1 反映（2026-11-28 15:07）
+
+初回ビルドは validateCorpusTail の `guard let tail`（read(upToCount:) はこの SDK では非 Optional の Data を返す）が型エラーで失敗。束縛を外して修正し、あわせて TranslationScheduler の ID 採番を同期ヘルパーへ移した（NSLock の非同期文脈警告の解消）。再ビルドで TEST_EXIT=0（9/9）・BUILD_EXIT=0・VERIFY_EXIT=0。新セッション D988F7E7（PID 64728）で稼働開始し、冒頭で許可3/3・1920×1080 settle（restart:false）・input_ready を確認した。警告は既存の型のみ。
+
+これで第4回レビューの推奨工程（Phase 1R.2 → 2R.2 → 3R.2 → 4R.1）は全て反映済み。残るのは実機受入試験（第3回34項目＋第4回追加12項目）と、録画への字幕焼き込みの実地確認、翻訳品質トラックの継続。
+
+## 品質トラック所見（2026-11-28 14:47、セッション AE8524ED の初回10分）
+
+- 字幕は検出9→表示9・エラー0。第3弾の対象セリフ（Beat it／horn／money clean／cluck）はこの窓では未出現で、few-shot の実地効果は未検証のまま。
+- **地図見出しのチップ化が再発**（2件）: 原文は「JASON & LUCIA MAP BRIEF PROGRESS grine Bay」。14:37の修正（小文字始まりの単語を要求）は、OCR が地名を「grine」と小文字混じりに化かすと素通りする。次弾の候補は一般則として「大文字の比率が高い候補は見出し・看板として弾く」（この原文は大文字率約8割）。場当たり的な文字列指定はしない（第4回レビューの絶対条件）。2R.2 のビルド確認が通ってから適用する。
+- 酒屋の看板（LIQUOR／Comida rápida 等）も指示チップ化した（3件）。上部領域の景色テキストの系統で、大文字率の一般則では一部しか落とせない。継続観察。
+- ゲート詰まりが 14:46 に再発（instruction_watchdog → screen_ocr_stalled）。自己再起動による回復は従来どおり見込むが、ハング箇所の特定（sample 採取）は未実施のまま。
+
+## 品質トラック第4弾 コード適用（2026-11-28 15:1x、ビルド確認待ち→15:13 反映済み）
+
+セッション D988F7E7（15:07〜）の初回分のマイニング: 字幕は検出8→表示8・translation_error 0。Kenton と Jason の会話で慣用句の直訳が3件＋応答の直訳が1件出た。
+
+- "He always had my back" → 「俺の後ろにいた」（正しくは味方・後ろ盾の意）
+- "that's not a cat you should cross" → 「渡るもんじゃない」（cross は「敵に回す」の意）
+- "We pushed it real heavy back then" → 「強く押した」（push はブツを捌く意）
+- "Heard, man." → 「聞いたぞ」（応答としては「了解」）
+
+対策（いずれもコード適用済み、反映は次回ビルド）:
+
+- few-shot を15組→19組へ。上記4件の原文・訳の組を追加（PlamoTranslator.swift）。
+- 地図見出しの大文字率フィルタ（14:47 所見の一般則）を looksLikeInstruction に適用: 候補の文字（letters）が10文字以上で大文字率が0.6以上なら見出し・看板として弾く。再発原文（大文字率 約0.79）はこの条件で落ちる。通常の文ケースの指示文（大文字率は数%）には影響しない。酒屋看板の系統（大文字率 約0.33）は対象外で継続観察。
+- なお D988F7E7 では指示スキャンが下部帯の会話字幕そのものを3件チップ表示した（字幕との二重表示）。新規の観測として記録し、対策は保留（下部帯は名前カード対応で設けた領域のため、切り分けには実地の場面確認が要る）。
+
+- ゲート詰まりの再発間隔: 14:46:59（AE8524ED）→ 15:03:42（32D2DB8C、約17分）→ 自己再起動 15:04:27 で回復。後継セッション 36BB99AD は約67秒で 15:07 の sign-build に置き換えられた。15:06:39 には同セッションで OCR 断片「BEN! BOS IS TE」→「ベン！ボスはテ」の表示が出た（実物確認済み）。詰まりの間隔は 88分 → 10分 → 38分 → 17分と短縮傾向が続いており、ハング箇所の特定（sample 採取）は未実施のまま。
+
+### 品質トラック第5弾の候補（2026-11-28 15:1x、未適用・次回バッチでまとめて入れる）
+
+- 「Jason: Alright, have a good one.」→「ジェイソン：よし、いい一杯くれ。」（別れの挨拶を注文と誤訳。14:52 監督チェックで実物確認済み）
+- 「Hot one today.」→「今日はイケメンだな。」（天気の挨拶を容姿と誤訳。14:40 監督チェックで実物確認済み）
+- 食品ラベルの字幕表示（「innamon / Grana」→「イナモン / グラナ」ほか4件。話者名なし・単語欠けの断片が字幕側フィルタを素通り。14:52 監督チェックで実物確認済み）
+
+### 品質トラック第4弾 反映（2026-11-28 15:13）
+
+sign-build で TEST_EXIT=0（9/9）・BUILD_EXIT=0・VERIFY_EXIT=0。警告は既存の型のみ（ImplicitStrongCapture／SendableClosureCaptures／DeprecatedDeclaration）。新セッション 1F0D3F59（PID 66486）で稼働開始し、冒頭で許可3/3・1920×1080 settle（restart:false）・input_ready・音声 240,640 サンプル/5秒・映像 約30fps を確認した。few-shot 第4弾と大文字率フィルタの実地効果は、今後のプレイでの出現待ち（対象セリフ・見出しが次に出た時点で判定する）。
+
+## 2026-11-28 15:30–15:52 実地検証（焼き込み確認・録画失敗・終了テスト）
+
+### 字幕焼き込みの実地確認 — 完了
+
+- 録画1本目（セッション 1F0D3F59、15:30:58 開始、subtitles_on: true）: 録画中の字幕表示5件すべて焼き込み対象になり、recording_subtitles_burned は frames: 1567。recording_stopped は video_frames 5082・dropped 10（0.2%）・audio_ok true、recording_verified も has_video/has_audio true（4R.1 の実ファイル検証が実録画で初合格）。ファイルは 853,878,886 バイト、H.264 1920×1080 39.8Mbps＋AAC 48kHz。
+- 抽出フレーム2枚（+113秒／+124秒）を目視し、英語字幕の下に日本語訳が黒プレート＋白文字で読めることを確認した。第4回レビュー R4-06（焼き込み時の性能・見え方）はこの実測で材料が揃った。
+
+### 録画の書き込み失敗 — 条件を特定（修正は下記）
+
+- 失敗2件: 録画#2（1F0D3F59、15:35:07 開始→約3秒で recording_error「The operation could not be completed」、焼き込み71フレームで failed）と録画#4（CB647490、15:47:37 開始→約8秒で同エラー、焼き込み115フレームで failed）。どちらも字幕表示と同秒に開始し、先頭フレームから焼き込み（BGRA 合成）フレームが流れていた。
+- 成功3件: #1（開始時字幕なし、焼き込みは+112秒から、171秒完走）、#3（CB647490 の1本目、メニュー場面で開始、35秒完走・verified）、#5（同プロセス3本目、開始時字幕なし、少なくとも49秒時点で正常）。「プロセス内の何本目か」ではなく「開始時点で焼き込みが効いていたか」で成否が分かれた。
+- 当時の診断ログにはエラーの文章しか残っておらず、ドメイン／コードは未記録だった（切り分けの限界）。
+
+### 終了テスト — 判定保留（保存の成否は未検証）
+
+- 何もしていない状態での終了（アプリ自身の「終了」ボタン）: 正常に終了した（15:44、プロセス消滅を確認）。
+- osascript の quit app id は、この起動方法（ターミナル経由）のプロセスには届かなかった（2回とも rc=0 で無効）。アプリの不具合ではない。
+- 録画#5 の途中で「終了」を座標クリック: アプリは終了した。しかし診断ログに recording_stopped／recording_verified が残らず、ファイル（FreeCapture-2026-11-28-154846.mp4、726,453,189 バイト）の最終書込みとログの最終行が同じ秒（15:52:02）で止まっている。保存完了を経て終了したとは言えず、この MP4 が再生可能かは ffprobe 未実施のため未検証。受入試験の「録画中の終了」項目は未達のまま。
+- 副次所見: コントロール画面の録画タイマー表示が 00:00:00 から進まない場面があった（実録画は進んでいた）。表示だけの問題かは未切り分け。
+
+### 対応コード（2026-11-28 15:5x 適用、ビルド未実施）
+
+- CaptureRecorder: `isSessionStarted` を追加。beginSessionIfNeeded でセッション開始時の先頭フレームのピクセルフォーマットを recording_session_started として記録。reportFailure と finishStop の失敗経路で、エラーのドメイン／コード／underlying を recording_error に併記するようにした（errorFields）。
+- CaptureSource: 焼き込みは writer セッション開始後に限るよう captureOutput の条件を変更（開始前は元のフレームをそのまま送る。セッションは最初のフレームで始まるため、焼き込みが効かないのは実質1フレーム目だけ）。
+- 次の手順: sign-build（終了コード確認）→ 再起動 → 字幕表示中に録画を開始して失敗しないことを2回確認 → 終了テストの MP4 を ffprobe で検証。
+
+### 対応コードの反映と検証（2026-11-28 15:58–16:03）
+
+- sign-build: TEST_EXIT=0（9/9）・BUILD_EXIT=0・VERIFY_EXIT=0。警告は既存の型のみ。新セッション 4D8D7A62（PID 79544）で稼働開始し、許可3/3・1920×1080 settle（restart:false）・input_ready・audio_ready を確認。
+- 終了テストの MP4（FreeCapture-2026-11-28-154846.mp4、726MB）を ffprobe で検証: **再生可能な完全なファイルだった**。Duration 196.04 秒（録画開始 15:48:46 から終了クリックまでの全長）、H.264 High 1920×1080 BT.709 29.67fps＋AAC 48kHz ステレオ、rc=0。つまり録画中の終了でもファイルは最後まで書き切られていた。受入試験の「録画中の終了で保存される」実質条件は満たされたと判断する。
+- ただし同セッションのログに recording_stopped が残らなかった点は残る。deliverOutcome がレジストリを外すのは recorder queue 上で同期だが、applyRecordingOutcome（recording_stopped の記録）は main queue 非同期のため、終了時の 0.5 秒ポーリング返答が先に進むと記録前にプロセスが終わりうる、という競合が構造として残っている。ファイルの完全性には影響しない見込みだが、終了時に限って保存完了の表示・記録が欠けることがある、として記録する。
+- 修正ビルドでのテスト録画2本（16:00:20／16:02:00 開始、各約35秒）: どちらも recording_session_started の pixel_format は 875704438（420v = NV12、元のキャプチャフレーム）で、recording_stopped・recording_verified 正常、セッション通算で recording_error は 0 件。テスト中に会話字幕が出なかったため「字幕表示と同秒の開始」は未再現だが、焼き込みはセッション開始後しか効かない構造になったため、先頭フレームが合成フレームになる条件自体が成立しない。実プレイで会話中に録画を始めた際の確認は監督チェックの観測に委ねる（burned 件数と recording_error の有無）。
+- 副次所見のまま: コントロール画面の録画タイマー表示が 00:00:00 から進まないことがある（録画自体は正常）。
+
+## 2026-11-28 16:05–16:29 アイコンv3・メニュー修正・クリティカル3件
+
+### アイコン v3（REC）— 完了・ユーザー確認済み
+
+- ユーザー提供画像（虹色に溶ける「REC」文字、1179×1179 JPEG）から AppIcon.icns を生成し Assets に配置（16:06、セッション 3830CCB6）。バンドル内蔵 icns が新アイコンであることを MD5 照合と抽出 PNG の目視で確認。表示が変わらなかったのは macOS のアイコンキャッシュで、lsregister -f と killall Dock で解消し、16:13 にユーザーが「アイコンは修正された」と確認。
+
+### メニューまわりの修正バッチ v1（16:13–16:21、セッション 08E06198）
+
+- 発端: ユーザー指摘3件 —「メニューの訳が放棄されている」「出てくるの遅い」、写真で BRIEF ログ最下行が字幕としてメニューに貼り付く問題。
+- 原因: 自動読むモードの翻訳ループは字幕ジョブ優先で中断される設計で、メニュー画面ではログ行等が「字幕もどき」として検出され続けるため、読むモードが何度も中断され最後まで訳されなかった。字幕の誤貼り付けと同一原因。
+- 適用: (1)メニュー状態の新設（ブロック数5以上・総文字数60以上 のスキャンで4秒間アクティブ）と、検知中の字幕ジョブ抑制（subtitle_menu_suppressed）。(2)読むモード用語辞典を 25 から 43 件に拡張（RECENTER／ADD MARKER／2D・3D VIEW 等のボタン類を Plamo を介さず即変換）。(3)revalidateReadingChips の消去しきい値を不一致2回から6回へ。(4)few-shot 第5弾2件（have a good one／Hot one today）で計21組。sign-build は TEST/BUILD/VERIFY すべて 0。
+
+### チップの重なり対策 v2（16:20、セッション A87FBAA1）
+
+- 発端: 設定画面の写真2枚 — フッター（RESTORE ALL／RESTORE DEFAULT／BACK）のチップ同士が重なり、訳も命令形の重複（「全部復元、全部復元、デフォルトに戻せ、戻せ！」）。タブ行では2つのタブを1ブロックに merged した幅広チップが被さっていた。
+- 原因: ReadingOverlay の配置は「完全に空いた候補がなければ最小重なりの候補にフォールバック」する設計で、密なメニューでは意図的に重ねて描いていた。
+- 適用: フォールバックを廃止し、重ならない候補がなければチップを描かない（サイドパネルには全行残る）。プレート濃度 0.72 から 0.85、フォントを一回り大きく。辞典に restore all／restore default(s) を追加（計46件）。メニューゲートは v2（密スキャン2回連続で発動・疎スキャンで即解除）へ。
+
+### クリティカル3件の診断と修正（16:21–16:29、セッション 684E6627 で稼働）
+
+ユーザー報告: 「セリフ長いと訳を止める癖は健在」「メニューから復帰したら訳が始まるまで時間を要する」「訳を遂に辞めたぞ」。いずれも致命的との評。ログでの切り分けは次のとおり。
+
+1. 字幕OCRの完全停止（A87FBAA1）: ocr_frame は 16:20:54 を最後に停止。映像（video_rate）・音声は流れ続けていた。SubtitleOCR.recognize 内の Vision 呼び出しが固まり、直列 ocrQueue が塞がれ、processing フラグが立ったまま全フレームがスキップされる構造。字幕OCR側には沈黙検知がなかった（既知の残件が実地で発現）。同じセッションで全画面OCRもストールし、90秒ルールで自己再起動が発動した。
+2. 自己再起動の引き継ぎ失敗による無稼働（16:22:26）: app_self_relaunch の後、後継プロセスのセッションが始まらず、本体も終了してアプリが存在しない状態になった（pgrep で不在を確認し、手動で再起動した）。当時のコードは process.run() の成功だけで1秒後に本体を終了させており、後継の起動直後の死を検知できなかった。後継がなぜ死んだかは未特定（セッションファイル自体が作られていない）。
+3. メニューゲートの誤発動（08E06198）: ゲート v1 は抑制14件。そのうち設定を閉じた直後の5件（16:18:39–45、実会話）に加え、運転中の 16:19:18–20／16:19:30–36／16:19:58 にも発動していた。運転中の全画面スキャンは目標文・距離表示（2.34 km）・字幕などでブロック数5以上・文字数60以上 に達し、密度だけの判定ではメニューと区別できなかった。ユーザーの言う「長いセリフで止まる」は、長いセリフが出る賑やかな場面ほど密度条件を満たすための見え方と判断する。同セッションで検出されたセリフ13件は全て表示まで届いており、検出後の翻訳・表示段での脱落はなかった。
+
+修正（16:29 ビルド、TEST/BUILD/VERIFY すべて 0、セッション 684E6627・PID 89363 で稼働開始。起動直後の確認: 許可3/3・input_ready・ocr_frame 291件/78秒で欠落なし）:
+
+- 字幕OCRの沈黙検知と復旧: CaptureSource に完了スタンプ（lastSubtitleOCRCompletionAt）を新設し、healthTick から recoverIfSubtitleOCRStalled を呼ぶ。フレームが流れているのに完了が8秒途絶えたら subtitle_ocr_stalled を記録し、固まったキューとエンジンを丸ごと交換する（recoverSubtitleOCR、世代カウンタでゾンビ完了を無効化、subtitle_ocr_recovered を記録）。resetOCR／setJapaneseOCR もキュー経由をやめスワップロック経由に変更。
+- メニューゲート v3: 密度条件（ブロック6以上・文字数60以上）に加え、前回スキャンとの画面指紋の一致（fingerprintMatches、重なり0.7以上）を要求する。メニューは静止画面なので連続一致し、運転中の画面は一致しない。疎スキャン・不一致スキャンでは即解除する。
+- 自己再起動の後継生存確認: 後継を起動した3秒後に isRunning を確認し、生きている場合だけ本体を終了する。死んでいたら app_self_relaunch_failed（reason: successor_died）を記録し、自力で startCapture して継続する。
+- 実地判定はいずれもユーザーの目視待ち（「直した」とは言わない）。次に字幕OCRが固まったら subtitle_ocr_stalled／recovered の発火で復旧の成否がログから分かる。
+
+## 2026-11-28（土）16:30〜16:52 — 字幕停止の再発、Vision詰まりの確定、自己再起動のクラッシュ原因の確定、安定化バッチ
+
+### 字幕停止の再発（セッション 684E6627、16:30:30）
+- 16:28:53〜16:30:30 は字幕が完全正常（検出35件→表示35件、失敗0、ゲート v3 の誤抑制0）。16:30:30 に字幕OCRが再び完全停止。新設の沈黙検知は subtitle_ocr_stalled／subtitle_ocr_recovered を10秒間隔で5回発火したが、完了は1件も戻らず。キュー／エンジン交換では直らないことが実証された。
+- 16:32:01 に詰まったプロセス（PID 89363）の `sample` を取得（Mac `/tmp/gta-sample.txt`）。精読結果：固まっているのは Vision 内部の共通容量キュー `VNControlledCapacityTasksQueue` の空き待ち。字幕OCR・全画面OCRの全スレッドがここで止まっていた。容量を握っていた1タスクは指示スキャン側（`AppDelegate.scanForInstruction` → `ScreenOCR.recognizeBlocks`）で、その内部の TextRecognition がセマフォ待ちで止まっていた。つまり詰まりはプロセス内の Vision 共有層にあり、エンジンやキューの作り直しでは解けない。プロセス自体の再起動だけが解法。
+
+### 自己再起動はクラッシュしていた（16:22／16:32／16:37 の「後継が死ぬ」は誤認）
+- `~/Library/Logs/DiagnosticReports/GTAOverlay-2026-11-28-*.ips` を精査。今日だけでクラッシュ7件（13:26、13:36、14:47、15:04、16:22、16:32、16:37）。すべて自己再起動の瞬間に親プロセス自身が `EXC_BAD_ACCESS` で死んでいた。
+- 16:22／16:32／16:37 の3件は同一スタック：メインスレッドで `objc_msgSend` ← `_NSExitFullScreenTransitionController _doSucceededToExitFullScreen`。フルスクリーン終了遷移の完了コールバックが解放済みオブジェクトへメッセージを送っている。引き金は再起動ハンドオーバーの `stopInput()` 内のウィンドウ close と `NSApp.terminate` による AppKit 終了処理。
+- 13:26／13:36／14:47／15:04 の4件は別スタック：タイマーコールバックの autorelease pool drain 時の `objc_release`（過剰解放）。同じくハンドオーバーが healthTick のタイマーコールバック内で走ることに起因する同じ系統の不具合。
+- 結論：自己再起動は今日一度も成功しておらず、3件とも親がクラッシュし、後継が残ったのは13:26の1回のみ（親が spawn 後に死んだため）。
+
+### 安定化バッチ（16:52ビルド、セッション 3F4EA365、PID 96964）
+- **VisionGate（新規、SubtitleOCR.swift）**：プロセス全体で Vision の text-recognition perform を1本に直列化。字幕側は最大0.5秒待ち、取れなければそのフレームを空として捨てる（エンジン交換はしない）。画面側は最大5秒待ち。詰まった perform の背後に処理が積み上がるのを防ぐ。ゲート待ちで捨てたフレームは完了スタンプを刻まない（刻むと沈黙検知が盲目になる）。
+- **自己再起動のハンドオーバー見直し（main.swift）**：`stopInput()` と `NSApp.terminate` を廃止。キャプチャソースだけを止め（ウィンドウもタイマーも触らない）、後継の生存確認後に `exit(0)` で抜ける。後継が死んでいた場合は従来どおり startCapture で自力復帰（startCapture が stopInput を行う）。
+- **詰まり検知時のチップ即時消去**：`CaptureSource.isSubtitleOCRStalled` を新設し、healthTick で詰まり検知の時点で読むモード表示を `clearReadingDisplay(reason: "vision_stalled")` で消す（従来は15秒TTL待ちで、メニューを抜けても訳が残って見えた）。
+- **メニュー行の分割（ScreenOCR.swift）**：ブロック化の縦ギャップ判定に「行の高さに対する相対値」を追加（gap > 0.45 × medianHeight でも分割）。車両メニューで ACCESS／SECURITY／TRACKER が1チップに固まった不具合（2026-11-28（土）16:46、ユーザー写真）への対応。段落は従来どおりまとまる。
+- **用語辞書（reading-terms.json、48件）**："key cloner" → 「キー複製装置」、「alarm」 → 「アラーム」を追加（同写真の「鍵クローナー」「呆然」への対応）。
+- **few-shot 23組**："This the kind of stuff you get off on, huh?" → 「こういうので興奮するんだな。」（監督チェック16:32回の「キマる」誤訳への対応）、"Less she knows the better" → 「彼女が知らなければ知らないほどいいだろ？」（主語の脱落への対応）を追加。
+- 検証：TEST_EXIT=0（9/9）、BUILD_EXIT=0、VERIFY_EXIT=0。起動後のセッション 3F4EA365 は ocr_frame 665件まで途切れなし（B0EBCC31 は起動28秒で詰まった）。
+- 未検証・残件：行分割と新用語の実機確認（ユーザーの目視）、表示の遅さ（メニュー表示までの時間）はこのバッチでは未対応。次回メニュー表示時の reading_auto_check→displayed の実測値をログで確認すること。話者名 Stranger のセッションまたぎの揺れ（見知らぬ人↔見知らぬ男）は未対応。
+
+### 監督チェック16:32回（実施16:32〜16:39）の要点
+- 今窓の検出／表示 72／72・失敗0、translation_line_failed 0件（前窓19件→改善）。読むモード表示の中央値27秒・最大82秒（長期化が悪化）、チップへの字幕行・地名混入、訳の意味ずれ3件（get off on→「キマる」等）。詳細は `~/workspace/goals/gta-vi-mac/hidden_files/check-2026-11-28-1632.md`。
+- 同チェックの「アプリ停止中」は16:41の手動再起動で解消済み（セッション 1327B458、OCR 128件・字幕表示5件まで確認）。
+
+## 2026-11-28（土）16:57以降の変更（第5回レビュー対象）
+
+### 16:57 自動読み取り間隔の短縮（セッション 44113790）
+- maybeAutoRead の試行間隔を5秒→2.5秒。根拠: チェック→表示は0〜1秒だが、チェック自体が約6秒間隔だったことがユーザー報告「表示も遅くて」の正体。代償としてスキャン中は字幕フレームが少し飛ぶ。
+
+### 17:02 PFISTER対策＋few-shot 24組（セッション 8D7318A7）
+- 車名プレート「PFISTER」が字幕帯に入り翻訳失敗を8連発した件への対策: isNoiseFragment に「6文字以上の大文字だけの単独トークン＝ブランド・ラベル」ルールを追加し、garbageInput 側で静かに破棄。
+- few-shot 24組目: "Whatever they gave me." → 「何をもらったにせよ、」（チップ側の意味反転への対応）。
+
+### 17:05 地名单独語フィルタ（セッション EA116388）
+- isUIFragmentLine に単独語ルールを追加: 1語・6文字以上・Title Case は看板・地名として破棄（「Crosstown」「Downtown」の字幕化への対応。下限6文字は Jason／Lucia／Sorry を巻き込まないため）。監督チェック17:12回で「Downtown」の字幕化が消えたことを確認。
+
+### 17:10 自己再起動の初成功
+- セッション EA116388 が vision_wedged で exit(0) し、後継 89F5B039 が即起動して正常稼働。安定化バッチ（exit(0) 化＋VisionGate）以降、引き継ぎ中の EXC_BAD_ACCESS は発生していない（16:37以前に7件）。
+- ただし Vision 詰まり自体は不規則に再発する（17:25 に B0433D3A が開始1分で2回詰まり自己再起動、後継は6分半クリーン）。根本原因は Vision 内部の共通容量キューで未特定。現在の対処は検知→世代交換→自己再起動の回復チェーン。
+
+### 17:17 ゲートビジーフレームの配送スキップ＋狭幅チップ再試行（セッション 7A415AE3）
+- 読むモードが更新されなくなった件の対策。原因: VisionGate ビジーのフレームが空白の OCRResult として字幕検出器に渡り、「消えた→出た」の再検出ループが起きて自動読み取りの字幕優先ガードが開かなかった。対策: ゲートビジーのフレームは検出器に渡さず丸ごと飛ばす。
+- チップ配置: 標準幅で4候補すべて失敗した場合、幅×0.62 の狭幅チップでもう一度試す（携帯のような密集画面でチップが全滅する問題）。「絶対に被せない」ルールは維持。
+
+### 17:24 吹き出し折り返しの例外（セッション B0433D3A）
+- 携帯の吹き出しが1行ずつ別ブロックに切れ、行ごとに訳されてチップが散乱した件への対策。原因は16:50に入れた相対分割（gap > 0.45 × 中央値行高）が折り返し行にも当たったこと。ScreenOCR の分割判定に isWrapContinuation 例外を追加（上行が終端句読点で終わらず、下行が小文字始まり or 上行幅 ≥ 0.62 × カラム中央値幅なら分割しない。ALL-CAPS ラベルと短い単独トークン行は対象外）。
+
+### 17:32 メニューゲートの話者ラベル免除（セッション D45B0D6F）
+- 監督チェック17:12回で判明: メニューゲート v3 が携帯シーン（文字が密集し静止）で実セリフを握りつぶした（「Local: You want a problem with me, bro?」等、17:23〜17:29にも Georgia のセリフ3件）。対策: 検出ブロック内に話者ラベル行（「名前: 」形式）を含む場合はゲートが立っていても抑制しない。ログに menu_gate_dialogue_passed を記録。トレードオフとして会話ログ画面のラベル付き行が字幕に漏れる可能性を受け入れる（ログは読むモードで読める静止画面、携帯の通話字幕は中核機能のため）。
+
+### 用語集の取り込み（17:26のユーザー指示）
+- ステラゲーマー「GTA6大辞典」全396件を採取し正本化（VM ~/workspace/gta-vi-translate/glossary/stellar-gamer-terms.json）。用語ページに英語原語の欄は無いため、英日対応は GTA 正典で確実なものから構築。
+- GTA Wiki（海外有志wiki）の車両・メーカー・人物・地名・店舗一覧と突き合わせて確定分を追加。対応表109組、読むモード辞書は 48→156件（次回アプリ起動で反映）。綴りの修正2件: Shitzu（旧 Schitzu）、Schyster（旧 Shyster）。携帯の相手は Brian Heder と判明。
+- 日次差分チェック cron gta6-glossary-daily-update（毎日10:08ごろ）が新規用語の取り込みを継続する。
+
+### 残課題（第5回レビューで所見を求めるもの）
+- Vision 詰まりの根本原因（回復チェーンで運用中。再発間隔は不規則）。
+- 話者名のセッションまたぎの揺れ（Stranger の統一先がセッションごとに変わる。unifySpeakerLabels はセッション内のみ）。
+- 読む表示の残留（静止画面で同一内容の再表示が繰り返され、クリアが追いつかないケース）。
+- OCRゴミの字幕化（「Tomriete laenna」→「トムリート・ラエンナ」、「De」→「デ」）。
+- 指示チップへの字幕行・地名の混入（継続）。
+- 同じ行の2ブロック連続表示（前のブロックの行が次のブロックにも残る）。
+
+## 第5回レビュー（2026-11-28（土）18:0x、ChatGPTチャットモード）
+
+- 全文: docs/chatgpt-review-2026-11-28-5.md（40,529バイト、コピーボタン経由で verbatim 保存）。依頼文は docs/chatgpt-review5-request-2026-11-28.md。なお今回のレビューは変更報告ベースで、ソースコードそのものの直接検証ではない旨が明記されている。
+- 総合判定: **実機受入試験への移行を条件付きで承認（条件付き合格）。正式リリース判定は保留。** OCR長時間安定性は「未達」。
+- フェーズ判定: Phase 1＝条件付き達成（異常終了時の録画保護は要確認）、Phase 2＝部分達成（Visionストール継続）、Phase 3＝条件付き達成（話者名の永続化・翻訳サーバーの異常系は要確認）、Phase 4＝部分達成（残留・重複・誤分類が残存）。1R・3R＝条件付き達成。
+- 変更10項目への所見: VisionGate／exit(0)／ビジーフレーム区別は高評価。OCR回復チェーンは「暫定対策として有効、根治ではない」（条件付き承認）。折り返し例外は「例外ルールの構造化が必要」。話者ラベルのゲート免除は「中核機能を優先する判断は妥当」。用語辞書の拡充も所見あり。
+- Vision方針への判定: 暫定運用として承認、最終仕様としては保留。原因切り分け試験の推奨と、最終代替案として「OCR専用ワーカープロセス化」の提示。
+- 残課題は P0（受入試験前に解決または安全性を証明）／P1（正式リリースまで）／P2（受入試験で判定）／P3（運用並行）に再整理された。個別提案: 話者名のセッション間統一、読むモードの残留・再表示、字幕行の重複表示。
+- 受入試験: チェックリスト46項目を提示（ログ判定・実機判定の内訳つき）。長時間安定性の受入基準として耐久試験 30分→2時間→4時間を提案。
+- 次回レビュー: 最新ソースコードと耐久試験ログを照合し、Phase 5A〜5E の実装・達成状況を検証する形を提案。
+
+## 2026-11-28（土）18:19〜18:24 キャプチャ喪失・アプリクラッシュ・バンドル改名
+
+- 18:19:37〜18:19:47、セッション D45B0D6F（17:32:05開始、約47分無ストール＝本系列最長）が字幕OCRストール2回で vision_wedged 自己再起動。後継 E6EE86AF は字幕を1件表示した後、18:20:03から映像フレームが停止し、capture_restart を3回試して 18:20:21 に capture_restart_exhausted（アラート表示）。引き継ぎ直後のキャプチャセッション喪失で、原因は未特定（前任プロセスの exit が後継のキャプチャ開始3秒後だった点が候補）。
+- 18:21:58、E6EE86AF のプロセスが EXC_BAD_ACCESS でクラッシュ（本日8件目の .ips: GTAOverlay-2026-11-28-182158.ips）。署名は従来のグループB（_NSExitFullScreenTransitionController の _doFailedToExitFullScreen → 死んだオブジェクトへの objc_msgSend）と同一。ただし今回は再起動引き継ぎ中ではなく、キャプチャ失敗アラートへの対処前後に発生した点が新しい。フルスクリーン遷移の発生元は未特定。
+- 対応（18:23ビルド）: ①アプリバンドルを GTAOverlay.app から **FreeCapture.app** に改名（build-app.sh の app_root 変更。実行ファイル名とバンドルID local.gtaoverlay.phasea は不変のため TCC 許可・自己再起動〈Bundle.main.executableURL 参照〉に影響なし）。Dock のツールチップが GTAOverlay と表示される問題（CFBundleName は FreeCapture だが Dock はバンドル名を表示）への対処。②ビルド成果物を ~/Applications/FreeCapture.app にも配置し lsregister で登録（Launchpad に表示されるように）。③few-shot 25〜27組目（On it.／help me up／get me up → 引き上げてくれ）を反映。テスト9/9・BUILD_EXIT=0・VERIFY_EXIT=0。新セッション 7B766186 が 18:23:36 に開始し、キャプチャ正常（OCRフレーム連続・ストール0）を確認。
+
+## 2026-11-28（土）18:55 配置・断片化・固有名詞の修正ビルド
+
+- ユーザー写真（18:42、チュートリアル表示）: 指示文が断片ごとに訳され（「R1へ」「ヘルメットを……から……」）、チップが原文の1行目に被っていた。原因2点: ①ReadingOverlay の配置で、画面端からはみ出した候補を内側へ寄せた先が自分の原文の上でも、重なりチェックが自分のブロックを対象外にしていた。②プロンプト箱の行がブロック分割されたまま翻訳されていた。
+- 対応: ①ReadingOverlay: 自分のブロックも障害物に含める（寄せ配置で自分の文に被るケースだけが落ちる）。②ScreenOCR.mergeSentenceBlocks を新設し、読む／自動／指示の全スキャン経路に適用: 縦に詰まり（gap ≤ 0.02）・同じカラム・上が文末記号で終わらず・文が続く（下が小文字始まり、または上が5語以上の断片）ブロック同士を結合してから訳す。大文字ラベルと短い行は結合しない（メニュー行の分離を維持）。
+- ユーザー写真（18:53、Donnie の携帯）: 「Kingfishers」（集団名）が「カワセミ」と鳥に訳された（別のチップでは「キング・フィッシャーズ」と正しく出ていた）。用語集396件に該当なし。few-shot に2組追加（Kingfishers／king fishers → キングフィッシャーズ）。ついでに同写真の「Whatever you say, Donnie.」→「どういたしまして」の誤りにも1組追加（計30組）。
+- テスト9/9・BUILD_EXIT=0・VERIFY_EXIT=0。新セッション 54F9C401 が 18:55:08 に開始、キャプチャ正常。~/Applications のコピーも更新済み。効果判定はユーザーの目視待ち（次のチュートリアル表示と Donnie の携帯シーン）。
+
+## 2026-11-28（土）19:05 残作業1: 指示チップへの字幕行混入（反映済み・目視待ち）
+
+- 原因（ログで確定）: 09:41:23（UTC）の2行字幕「Locals: Yeah I need police over here, / I got a runaway crackhead on the loose.」で、全画面OCRが2行目だけを別ブロックにした。2行目にはコロンが無いので下部帯の `!contains(":")` を通り、字幕全体との語の Jaccard は 8/14≈0.57 で promptMatches のしきい値0.6を下回り、除外されなかった。上部帯には字幕除外そのものが無かった。
+- 対応（main.swift）: 直近12秒に検出した字幕の行を recentSubtitleLines に保持し、matchesSubtitleLines（ブロックの各行について、語の60%以上が同じ1行の字幕に含まれるか。2語以下は全語一致。Jaccard ではなく包含率）で判定する。①候補選定時に上部帯・下部帯の両方から除外 ②翻訳完了後の表示直前にも再判定（スキャンが字幕検出より先に字幕を読む競合への対応）。どちらも instruction_subtitle_excluded（stage: candidate／display）を記録する。
+- 過去ログでの再生検証: 全セッションで表示された指示チップ46件のうち34件が除外対象となり、全件が会話のセリフだった。残る12件は目的文（Drive to the man's house 等）とOCRゴミで、実際の指示を誤って除外する例は無かった。
+- ビルド: TEST_EXIT=0（9/9）・BUILD_EXIT=0・VERIFY_EXIT=0。~/Applications のコピーも更新済み。
+- 再起動で判明した事項（19:04〜19:06）: このセッションのシェルや `open` から起動すると、カメラ許可の帰属先が VS Code にならず video_auth=0（未決定）となり、キャプチャが始まらないままクラッシュした（.ips 190526／190557、2件とも EXC_BAD_ACCESS、メインのランループで autorelease pool の過剰解放＝本日の13:26〜15:04 と同じ系統）。以前のセッションは responsibleProc=Code（VS Code のターミナルから起動）で許可を得ていた。FreeCapture 自体にはカメラ・マイクの許可が付いていない。許可なし経路で同系統クラッシュが再現する点は残作業6の手がかりとして記録する。
+- 翻訳サーバー: 11/27 22:22 起動の llama-server（PID 52645、alias plamo-3-translate）が孤児としてポート18082を保持しており、新プロセスの自前起動は bind 失敗になる。身元確認は alias 一致で通るため動作上は既存サーバーを使う。

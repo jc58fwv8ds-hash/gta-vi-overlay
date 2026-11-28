@@ -13,7 +13,7 @@ final class OverlayWindow: NSPanel {
         ignoresMouseEvents = true
         isReleasedWhenClosed = false
         hidesOnDeactivate = false
-        level = .floating
+        level = .screenSaver
         collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
         contentView = translationView
         orderFrontRegardless()
@@ -25,9 +25,27 @@ final class OverlayWindow: NSPanel {
         translationView.subtitleTop = subtitleTop
         translationView.videoSize = videoSize
         translationView.needsDisplay = true
+        // A display must be visible: if the window was ordered
+        // out somewhere, front it again instead of drawing the
+        // translation into an invisible window (the subtitles
+        // "died" this way on 2026-11-28 (Sat)).
+        if !isVisible { orderFrontRegardless() }
     }
 
     func clear() { show("") }
+
+    /// Renders the overlay exactly as drawn on screen (transparent card and
+    /// text), for the snapshot feature.
+    func snapshotImage() -> NSImage? {
+        let bounds = translationView.bounds
+        guard bounds.width > 0, bounds.height > 0,
+              let rep = translationView.bitmapImageRepForCachingDisplay(in: bounds)
+        else { return nil }
+        translationView.cacheDisplay(in: bounds, to: rep)
+        let image = NSImage(size: bounds.size)
+        image.addRepresentation(rep)
+        return image
+    }
 }
 
 private final class TranslationView: NSView {

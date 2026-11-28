@@ -1,4 +1,5 @@
 import AppKit
+import AVFoundation
 import Foundation
 import UniformTypeIdentifiers
 
@@ -10,33 +11,387 @@ private struct TranslationJob {
     let top: CGFloat
     let videoSize: CGSize
     let lineCount: Int
+    let generation: Int
+    let detectedAt: Date
+    let frameAgeMilliseconds: Double
     var attempt = 1
+}
+
+/// Priority gate for the one translation server (fourth review
+/// 4R.1, replacing the waitForSubtitlePriority poll): every
+/// translation request — subtitle, instruction, reading —
+/// acquires the gate first, so requests to Plamo are
+/// serialized in urgency order instead of racing. Priorities:
+/// subtitle > instruction > manual reading > auto reading,
+/// FIFO within a priority. Release hands the slot directly to
+/// the best waiter — exactly one continuation is resumed — so
+/// no polling exists anywhere. A waiter whose task is
+/// cancelled removes itself and reports false; a waiter that
+/// exceeds its timeout does the same.
+private final class TranslationScheduler {
+    enum Priority: Int, Comparable {
+        case autoReading = 0
+        case manualReading = 1
+        case instruction = 2
+        case subtitle = 3
+        static func < (lhs: Priority, rhs: Priority) -> Bool {
+            lhs.rawValue < rhs.rawValue
+        }
+    }
+
+    private struct Waiter {
+        let id: UInt64
+        let priority: Priority
+        let continuation: CheckedContinuation<Bool, Never>
+    }
+
+    private let lock = NSLock()
+    private var busy = false
+    private var waiters: [Waiter] = []
+    private var nextID: UInt64 = 0
+
+    /// Claims the next waiter ID. Synchronous on purpose:
+    /// NSLock is unavailable from asynchronous contexts, so
+    /// every lock use in this class sits in a synchronous
+    /// helper or closure.
+    private func claimWaiterID() -> UInt64 {
+        lock.lock()
+        defer { lock.unlock() }
+        let id = nextID
+        nextID += 1
+        return id
+    }
+
+    func acquire(priority: Priority, timeout: TimeInterval? = nil) async -> Bool {
+        let id = claimWaiterID()
+        return await withTaskCancellationHandler {
+            await withCheckedContinuation { continuation in
+                // An already-cancelled task never registers:
+                // its cancellation handler may already have
+                // run and found no waiter to remove.
+                if Task.isCancelled {
+                    continuation.resume(returning: false)
+                    return
+                }
+                lock.lock()
+                if !busy {
+                    busy = true
+                    lock.unlock()
+                    continuation.resume(returning: true)
+                    return
+                }
+                waiters.append(Waiter(id: id, priority: priority,
+                                      continuation: continuation))
+                lock.unlock()
+                if let timeout {
+                    Task { [weak self] in
+                        try? await Task.sleep(
+                            nanoseconds: UInt64(timeout * 1_000_000_000))
+                        self?.removeWaiter(id: id)
+                    }
+                }
+            }
+        } onCancel: {
+            removeWaiter(id: id)
+        }
+    }
+
+    /// Removes a waiter (timeout or cancellation) and resumes
+    /// it with false. A waiter that already took the slot is
+    /// not in the list, so this is a no-op for it; the removal
+    /// under the lock is what guarantees each continuation is
+    /// resumed exactly once.
+    private func removeWaiter(id: UInt64) {
+        lock.lock()
+        guard let index = waiters.firstIndex(where: { $0.id == id }) else {
+            lock.unlock()
+            return
+        }
+        let waiter = waiters.remove(at: index)
+        lock.unlock()
+        waiter.continuation.resume(returning: false)
+    }
+
+    func release() {
+        lock.lock()
+        // The slot goes to the highest-priority waiter, the
+        // earliest arrival among equals: exactly one
+        // continuation is resumed and the slot stays busy —
+        // ownership moves, it is never dropped and retaken.
+        var best: Int? = nil
+        for (index, waiter) in waiters.enumerated() {
+            if let current = best,
+               waiter.priority <= waiters[current].priority { continue }
+            best = index
+        }
+        if let best {
+            let waiter = waiters.remove(at: best)
+            lock.unlock()
+            waiter.continuation.resume(returning: true)
+        } else {
+            busy = false
+            lock.unlock()
+        }
+    }
 }
 
 final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private var preview: NSWindow!
     private var overlay: OverlayWindow!
-    private var source: VideoSource!
+    private var source: InputSource!
     private var detector = SubtitleChangeDetector()
     private var translator: PlamoTranslator!
+    /// Serializes access to the one translation server by
+    /// priority (fourth review 4R.1).
+    private let translationScheduler = TranslationScheduler()
     private var logger: DiagnosticLogger!
     private var pending: [TranslationJob] = []
     private var translating = false
+    /// Bumped on every input start/stop. Jobs and source callbacks carry
+    /// the generation they were created under; anything arriving from an
+    /// older generation is stale and dropped, so a late callback from a
+    /// stopped input can never touch the new input's windows (which the
+    /// stop path nils out) or show its translation over the new video.
+    private var inputGeneration = 0
     private var sourceEnded = false
     private var summaryWritten = false
     private var nextID = 0
     private var detectedLines = 0
     private var displayedLines = 0
     private var failedLines = 0
+    private var discardedLines = 0
+    private var translatedLines = 0
+    private var lateLines = 0
+    /// The in-flight subtitle translation, kept so stopInput can cancel
+    /// it instead of letting it finish into a session that no longer
+    /// exists (review item 8). Its completion is also generation-
+    /// guarded; cancellation stops the HTTP wait itself.
+    private var translationTask: Task<Void, Never>?
+    /// The in-flight reading-mode translation; same reasoning.
+    private var readingTask: Task<Void, Never>?
+    /// The in-flight automatic-read translation; kept so stopInput
+    /// and the auto-read watchdog can cancel it instead of letting
+    /// it apply results for a screen that is gone (second review
+    /// P1-04). The manual read shares readingTask above.
+    private var autoReadTask: Task<Void, Never>?
+    /// The in-flight instruction translation; same reasoning.
+    private var instructionTask: Task<Void, Never>?
+    private var speakerLabels: [String: String] = [:]
+    private var consecutiveOCRErrors = 0
     private var lastDisplayAt = Date.distantPast
+    private var captureAlertShown = false
+    private var controlWindow: NSWindow?
+    private var inputStatusLabel: NSTextField?
+    private var captureStartButton: NSButton?
+    private var fileStartButton: NSButton?
+    private var subtitleToggle: NSButton?
+    private var subtitlesEnabled = true
+    private var snapshotButton: NSButton?
+    private var snapshotStatus: NSTextField?
+    private var readingButton: NSButton?
+    private var readingStatus: NSTextField?
+    private var readingPanel: ReadingPanel?
+    private var readingOverlay: ReadingOverlayWindow?
+    private var readingOverlayShown = false
+    private var instructionOverlay: ReadingOverlayWindow?
+    private var instructionOverlayShown = false
+    private var instructionTimer: Timer?
+    private var instructionBusy = false
+    /// Full-screen OCR is shared between the instruction scan and
+    /// the auto reader, and only one may run at a time: when a slow
+    /// scan's watchdog reset its busy flag while the OCR was still
+    /// running, the next tick launched another one, and the pile-up
+    /// starved the whole Vision pipeline until the capture froze
+    /// (2026-11-28 (Sat), 41 wedged scans in one session). This
+    /// gate is only cleared by the OCR's own completion, never by
+    /// a watchdog.
+    private var screenOCRInFlight = false
+    /// When the current gate owner took it, and its dispatch id.
+    /// The gate is released only by its owner's completion: a
+    /// Vision call that never returns would otherwise lock every
+    /// full-screen scan (auto read, instruction scan, chip
+    /// revalidation) forever — a book's translation chips stayed
+    /// on screen for minutes on 2026-11-28 (Sat) because the
+    /// scan layer behind the revalidation died this way (review
+    /// item P2-06). The gate is deliberately NOT force-released
+    /// on a timer (third review, P1 priority 1); see
+    /// screenOCRStalled for how a hang is handled instead.
+    private var screenOCRGateTakenAt: Date?
+    private var screenOCRDispatchID = 0
+    /// Last time a full-screen OCR completed SUCCESSFULLY; the
+    /// health tick uses it to tell a live scan layer from a
+    /// wedged one. Failures never stamp it (third review NEW-03):
+    /// an OCR that throws on every frame is a dead scan layer,
+    /// not a heartbeat.
+    private var lastScreenOCRSuccessAt = Date()
+    /// True once the current gate owner has held the gate for
+    /// over 45 seconds without completing. The gate is NOT
+    /// force-released (third review, P1 priority 1): releasing
+    /// it would let a second Vision pass start while the hung
+    /// one is still inside the framework — the pile-up that
+    /// froze the app on 2026-11-28 (Sat). While stalled, new
+    /// dispatches stay turned away by the held gate, the shown
+    /// displays age out through their TTLs, and the health
+    /// tick's 90-second no-success relaunch is the cure.
+    private var screenOCRStalled = false
+    /// The scan layer is stalled and the relaunch cure is being
+    /// suppressed (a recording is in flight, or collection mode
+    /// is on): the recovery is PENDING, not forgotten (fourth
+    /// review R4-01). The health tick performs it on the first
+    /// tick after the suppression lifts. Without this, a Vision
+    /// hang during a long recording left reading mode dead
+    /// until the recording ended — and nothing remembered to
+    /// recover it afterwards.
+    private var screenOCRRecoveryPending = false
+    /// Same idea for the Vision-wedge relaunch: a subtitle
+    /// OCR wedge confirmed during a recording is remembered
+    /// and performed on the first tick after the recording
+    /// guard lifts (the wedge condition itself persists, so
+    /// the branch below re-enters on its own).
+    private var visionRelaunchPending = false
+    /// Throttle for screen_ocr_failed records: a scan layer
+    /// that fails on every frame must not flood the log.
+    private var lastScreenOCRFailureLoggedAt = Date.distantPast
+    /// Last time the shown reading display was revalidated (or
+    /// shown); if this goes stale the display is stale by
+    /// definition, whatever the scan layer is doing.
+    private var lastReadingValidationAt: Date?
+    private var healthTimer: Timer?
+
+    /// Notes that the gate has been held for over 45 seconds
+    /// without its owner completing, and records the stall
+    /// once. It NEVER releases the gate (third review, P1
+    /// priority 1): only the owner's own completion may do
+    /// that, because a Vision call that never returns is still
+    /// inside the framework, and admitting a second one is how
+    /// the 41-scan pile-up happened. (45, not 20: a dense menu
+    /// screen can keep accurate OCR busy for tens of seconds
+    /// legitimately — those dispatches complete and clear the
+    /// flag through the normal release.)
+    private func noteScreenOCRGateAge() {
+        guard screenOCRInFlight, !screenOCRStalled,
+              let takenAt = screenOCRGateTakenAt,
+              Date().timeIntervalSince(takenAt) > 45 else { return }
+        screenOCRStalled = true
+        logger.record("screen_ocr_stalled", fields: [:])
+    }
+
+    /// Records a full-screen OCR failure, throttled to one
+    /// record per minute. A failure is not a success heartbeat
+    /// (third review NEW-03): lastScreenOCRSuccessAt is left
+    /// alone, so the health tick sees the scan layer as it is.
+    private func noteScreenOCRFailure(path: String, error: Error) {
+        let now = Date()
+        guard now.timeIntervalSince(lastScreenOCRFailureLoggedAt) > 60 else { return }
+        lastScreenOCRFailureLoggedAt = now
+        logger.record("screen_ocr_failed",
+                      fields: ["path": path,
+                               "reason": error.localizedDescription])
+    }
+
+    /// Takes the gate for a new dispatch and returns its id.
+    private func takeScreenOCRGate() -> Int {
+        screenOCRInFlight = true
+        screenOCRGateTakenAt = Date()
+        screenOCRDispatchID += 1
+        return screenOCRDispatchID
+    }
+
+    /// Releases the gate when the caller still owns it; a stale
+    /// completion (its dispatch was invalidated by a recovery)
+    /// gets false and must drop its results.
+    private func releaseScreenOCRGate(dispatchID: Int) -> Bool {
+        guard dispatchID == screenOCRDispatchID else { return false }
+        screenOCRInFlight = false
+        screenOCRGateTakenAt = nil
+        screenOCRStalled = false
+        return true
+    }
+    /// The instruction prompt's three states, kept separate
+    /// (third review P1-07): candidate = seen on screen, not
+    /// yet stable; translating = a translation is in flight
+    /// for exactly this text; shown = its chip is on screen.
+    /// Setting the shown text before the translation landed
+    /// (the old behaviour) let a vanished prompt's late
+    /// translation pass the display guard on stale state.
+    private var instructionCandidateText = ""
+    /// Subtitle lines detected in the last few seconds. The prompt
+    /// scan reads the whole screen, so a subtitle's lines appear in
+    /// its blocks too; a two-line subtitle splits into one block per
+    /// line, and the second line (no speaker colon, too few shared
+    /// words with the whole subtitle) passed as an instruction chip
+    /// (live 2026-11-28 (Sat) 18:41, "I got a runaway crackhead on
+    /// the loose." shown as a chip with the meaning reversed).
+    private var recentSubtitleLines: [(at: Date, line: String)] = []
+    private var instructionTranslatingText = ""
+    private var instructionShownText = ""
+    /// Identity of the current instruction translation request
+    /// (fourth review P1-07). Text similarity cannot identify a
+    /// request: a prompt replaced by a similar one (ABA) would
+    /// inherit the old translation. Bumped whenever a request
+    /// starts, is cancelled, or its state is cleared.
+    private var instructionRequestID: UInt64 = 0
+    private var instructionMissCount = 0
+    private var readingBusy = false
+    private var collectionToggle: NSButton?
+    private var collectionStatus: NSTextField?
+    private var collectionMode = false
+    private var collectedLines = 0
+    private var corpusHandle: FileHandle?
+    /// The date stamp of the file corpusHandle writes to; a
+    /// session that runs past midnight must roll over to the new
+    /// day's file instead of appending to yesterday's (review
+    /// item 36).
+    private var corpusDateStamp = ""
+    /// Corpus durability bookkeeping (fourth review 4R.1):
+    /// appends are synchronized in batches, not per entry.
+    private var corpusWritesSinceSync = 0
+    private var corpusLastSyncAt = Date.distantPast
+    private var autoReadTimer: Timer?
+    private var autoReadBusy = false
+    private var lastAutoReadFingerprint = ""
+    private var autoReadBusySince: Date?
+    private var autoReadGeneration = 0
+    private var autoReadShownFingerprint = ""
+    private var autoReadMismatchCount = 0
+    private var autoReadOverlayShown = false
+    private var lastAutoReadAttemptAt = Date.distantPast
+    private var lastDetectionAt = Date.distantPast
+    private var readingPanelAutoShown = false
+    private var recordButton: NSButton?
+    private var muteRecordToggle: NSButton?
+    private var recordDestLabel: NSTextField?
+    private var recordingMute = false
+    private var timerPopUp: NSPopUpButton?
+    private var durationField: NSTextField?
+    private var endTimeField: NSTextField?
+    private var recordStatus: NSTextField?
+    private var recordTimer: Timer?
+    private var recordingStartedAt: Date?
+    private var recordingPlannedEnd: Date?
+    private var recordingFailureReason: String?
+    /// The recording the UI's state belongs to. A result from
+    /// any other (detached) recording is logged but never
+    /// applied to the live recording's timer or state (third
+    /// review P0-02).
+    private var currentRecordingID: UUID?
+    /// Recordings whose outcome has already been applied, so a
+    /// result delivered twice — a manual stop coalescing with
+    /// the source's internal stop — is applied exactly once
+    /// (third review P0-02). Bounded: only a recent result can
+    /// ever be redelivered.
+    private var settledRecordingIDs: [UUID] = []
+    private func markRecordingSettled(_ id: UUID) {
+        settledRecordingIDs.append(id)
+        if settledRecordingIDs.count > 16 {
+            settledRecordingIDs.removeFirst(settledRecordingIDs.count - 16)
+        }
+    }
+    private var pendingTestSeconds: Double?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         let arguments = CommandLine.arguments
         NSApp.activate(ignoringOtherApps: true)
-        guard let url = videoURL(arguments: arguments) else {
-            NSApp.terminate(nil)
-            return
-        }
 
         do { logger = try DiagnosticLogger() }
         catch {
@@ -49,11 +404,27 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         }
         print("Diagnostic log: \(logger.url.path)")
         fflush(stdout)
+        collectionMode = UserDefaults.standard.bool(forKey: "collectionMode")
 
-        source = VideoSource(url: url)
+        buildMenu()
+        buildControlWindow()
+
         let model = URL(fileURLWithPath: NSHomeDirectory())
             .appendingPathComponent("Models/plamo-3-translate-0.8b-gguf/plamo-3-translate-0.8b-Q4_K_M.gguf")
         translator = PlamoTranslator(modelURL: model)
+        translator.onDiscardedLine = { [weak self] line in
+            self?.logger.record("translation_line_discarded", fields: ["text": line])
+        }
+        translator.onFailedLine = { [weak self] line in
+            self?.logger.record("translation_line_failed", fields: ["text": line])
+        }
+        translator.onNormalized = { [weak self] original, normalized in
+            self?.logger.record("slang_normalized",
+                                fields: ["original": original, "normalized": normalized])
+        }
+        translator.onDiagnostic = { [weak self] phase, fields in
+            self?.logger.record(phase, fields: fields)
+        }
         do { try translator.start() }
         catch {
             fputs("Translation startup: \(error.localizedDescription)\n", stderr)
@@ -64,72 +435,522 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             NSApp.terminate(nil)
             return
         }
+
+        if arguments.dropFirst().first == "--capture" {
+            let name: String?
+            if let index = arguments.firstIndex(of: "--device"), index + 1 < arguments.count {
+                name = arguments[index + 1]
+            } else { name = nil }
+            startCapture(matching: name)
+        } else if let url = fileArgument(arguments: arguments) {
+            startFile(url)
+        }
+        controlWindow?.makeKeyAndOrderFront(nil)
+        updateControlUI()
+    }
+
+    // MARK: - Input lifecycle
+
+    private func startCapture(matching name: String?) {
+        if source != nil { stopInput() }
+        let capture: CaptureSource
+        do {
+            capture = try CaptureSource(matching: name)
+        } catch {
+            let alert = NSAlert()
+            alert.messageText = "Capture device unavailable"
+            alert.informativeText = error.localizedDescription
+            alert.runModal()
+            return
+        }
+        source = capture
+        capture.onDiagnostic = { [weak self] name, fields in
+            guard let self else { return }
+            self.logger.record(name, fields: fields)
+            if name == "recording_finish_stalled" {
+                // The save is not forced and may still land;
+                // this only tells the user it is taking
+                // abnormally long (fourth review 1R.2 item 8).
+                DispatchQueue.main.async {
+                    self.recordStatus?.stringValue =
+                        "録画の保存に時間がかかっています…"
+                }
+            }
+        }
+        capture.onRecordingFailure = { [weak self] id, reason in
+            DispatchQueue.main.async {
+                guard let self else { return }
+                if let id {
+                    // A result or failure for this recording was
+                    // already applied: this is a late duplicate
+                    // (third review P0-02).
+                    if self.settledRecordingIDs.contains(id) { return }
+                    if let current = self.currentRecordingID, current != id {
+                        // A detached recording failed: log it, but
+                        // never disturb the live recording.
+                        self.logger.record("recording_failed",
+                                           fields: ["reason": reason,
+                                                    "detached": true])
+                        self.markRecordingSettled(id)
+                        return
+                    }
+                }
+                guard self.recordingFailureReason == nil else { return }
+                self.recordingFailureReason = reason
+                if (self.source as? CaptureSource)?.hasUnfinishedRecording == true {
+                    // A finish is still in flight (or not yet
+                    // started): join it and let its result carry
+                    // the failure reason into the UI.
+                    self.finishRecording()
+                } else {
+                    // The stop already completed through the
+                    // source's internal funnel: apply the failure
+                    // outcome directly. The outcome carries the
+                    // recording's ID; applying it settles the ID
+                    // and routes a detached recording's failure
+                    // to the log only (fourth review P0).
+                    if let id {
+                        self.applyRecordingOutcome(.failed(id: id, reason: reason))
+                    } else if let current = self.currentRecordingID {
+                        self.applyRecordingOutcome(.failed(id: current, reason: reason))
+                    } else {
+                        self.logger.record("recording_failed",
+                                           fields: ["reason": reason])
+                    }
+                }
+            }
+        }
+        capture.onRecordingFinished = { [weak self] result in
+            DispatchQueue.main.async {
+                self?.applyRecordingOutcome(.saved(result))
+            }
+        }
+        capture.subtitleTextProvider = { [weak self] in
+            self?.subtitleTextForRecording() ?? ""
+        }
+        logger.record("input_selected", fields: ["kind": "capture",
+                                                 "device": capture.deviceName])
+        beginInput()
+        if let index = CommandLine.arguments.firstIndex(of: "--record-test"),
+           index + 1 < CommandLine.arguments.count,
+           let seconds = Double(CommandLine.arguments[index + 1]) {
+            pendingTestSeconds = seconds
+            startRecordTimer()
+        }
+    }
+
+    private func startFile(_ url: URL) {
+        if source != nil { stopInput() }
+        source = VideoSource(url: url)
+        logger.record("input_selected", fields: ["kind": "recording"])
+        beginInput()
+    }
+
+    private func stopInput() {
+        inputGeneration += 1
+        recordTimer?.invalidate()
+        recordTimer = nil
+        autoReadTimer?.invalidate()
+        autoReadTimer = nil
+        instructionTimer?.invalidate()
+        instructionTimer = nil
+        healthTimer?.invalidate()
+        healthTimer = nil
+        lastReadingValidationAt = nil
+        instructionCandidateText = ""
+        instructionRequestID += 1
+        instructionTranslatingText = ""
+        instructionShownText = ""
+        instructionMissCount = 0
+        lastAutoReadFingerprint = ""
+        readingPanelAutoShown = false
+        pendingTestSeconds = nil
+        recordingMute = false
+        source?.stop()
+        source = nil
+        noteSubtitleCleared()
+        overlay?.close()
+        overlay = nil
+        readingOverlay?.close()
+        readingOverlay = nil
+        readingOverlayShown = false
+        instructionOverlay?.close()
+        instructionOverlay = nil
+        instructionOverlayShown = false
+        if let preview {
+            preview.delegate = nil
+            preview.close()
+        }
+        preview = nil
+        detector = SubtitleChangeDetector()
+        pending.removeAll()
+        translating = false
+        // Cancel in-flight work too (review item 8): clearing the queue
+        // alone let a running translation finish into the next input.
+        translationTask?.cancel()
+        translationTask = nil
+        readingTask?.cancel()
+        readingTask = nil
+        autoReadTask?.cancel()
+        autoReadTask = nil
+        instructionTask?.cancel()
+        instructionTask = nil
+        // The scan busy flags belong to this input; with their
+        // tasks cancelled, the flags reset here rather than in
+        // the tasks' completions, which must never touch a later
+        // input's state (second review P1-02/P1-03). The auto-read
+        // generation bump likewise invalidates any completion
+        // that outlives its task.
+        readingBusy = false
+        autoReadBusy = false
+        autoReadBusySince = nil
+        autoReadGeneration += 1
+        instructionBusy = false
+        instructionBusySince = nil
+        sourceEnded = false
+        summaryWritten = false
+        updateControlUI()
+    }
+
+    private func beginInput() {
+        inputGeneration += 1
+        sourceEnded = false
+        summaryWritten = false
+        speakerLabels = [:]
+        // Per-input metrics (review item 30): without a reset, the
+        // summary at the end of a video or capture mixed every
+        // previous input's counts into this one's.
+        detectedLines = 0
+        displayedLines = 0
+        failedLines = 0
+        discardedLines = 0
+        translatedLines = 0
+        lateLines = 0
         preview = NSWindow(contentRect: NSRect(x: 120, y: 120, width: 960, height: 540),
                            styleMask: [.titled, .closable, .miniaturizable, .resizable],
                            backing: .buffered, defer: false)
-        preview.title = "GTA VI Overlay — Preparing Vision OCR…"
-        preview.contentView = source.view
+        preview.title = "FreeCapture — Preparing Vision OCR…"
+        preview.contentView = source.contentView
         preview.delegate = self
         preview.center()
         preview.makeKeyAndOrderFront(nil)
         overlay = OverlayWindow(over: preview.contentRect(forFrameRect: preview.frame))
+        readingOverlay = ReadingOverlayWindow(over: preview.contentRect(forFrameRect: preview.frame))
+        instructionOverlay = ReadingOverlayWindow(over: preview.contentRect(forFrameRect: preview.frame))
 
+        let generation = inputGeneration
         source.onResult = { [weak self] result, seconds in
-            guard let self else { return }
+            guard let self, self.inputGeneration == generation else { return }
+            self.consecutiveOCRErrors = 0
             self.logger.record("ocr_frame", seconds: seconds,
-                               fields: ["text": result.text, "confidence": result.confidence])
-            if let changed = self.detector.observe(result.text, at: seconds) {
+                               fields: ["text": result.text, "confidence": result.confidence,
+                                        "ocr_ms": result.ocrMilliseconds,
+                                        "frame_age_ms": result.frameAgeMilliseconds,
+                                        "frame_width": result.videoSize.width,
+                                        "frame_height": result.videoSize.height])
+            // While recording with the mute option on, detection and
+            // translation pause entirely: the recording keeps the game's
+            // own picture and sound, and the CPU stays free for encoding.
+            if !self.recordingMute,
+               let changed = self.detector.observe(result.text, at: seconds,
+                                                   confidence: result.confidence) {
                 print(String(format: "[%7.2f] OCR (%.2f): %@", seconds, result.confidence, changed.replacingOccurrences(of: "\n", with: " | ")))
-                self.nextID += 1
-                let job = TranslationJob(id: self.nextID, text: changed, seconds: seconds,
-                                         confidence: result.confidence, top: result.top,
-                                         videoSize: result.videoSize,
-                                         lineCount: changed.components(separatedBy: "\n").count)
-                self.detectedLines += job.lineCount
-                self.pending.append(job)
-                self.logger.record("detected", id: job.id, seconds: seconds,
-                                   fields: ["text": changed, "lines": job.lineCount,
-                                            "queue_depth": self.pending.count])
-                self.processNextTranslation()
+                self.lastDetectionAt = Date()
+                if self.menuScreenActive, Self.looksLikeDialogue(changed) {
+                    // The gate also arms on the in-game phone
+                    // (dense and static), where the game renders
+                    // real call dialogue as subtitles. A block
+                    // carrying a speaker label is live dialogue,
+                    // not menu text, and must not be dropped
+                    // (supervision check 2026-11-28 (Sat) 17:12:
+                    // "You want a problem with me, bro?" was
+                    // swallowed whole on the phone screen). The
+                    // trade-off — a dialogue-log line with a
+                    // label can slip through as a subtitle — is
+                    // accepted: the log is a rare, static screen
+                    // the reading mode covers, while phone
+                    // dialogue is core gameplay.
+                    self.logger.record("menu_gate_dialogue_passed", seconds: seconds,
+                                       fields: ["text": changed])
+                }
+                if self.menuScreenActive, !Self.looksLikeDialogue(changed) {
+                    // A text-dense screen (menu, map, dialogue
+                    // log) is reading-mode territory: its lines
+                    // are not live dialogue. Dropping the job
+                    // here keeps a log line from being plastered
+                    // over the menu as a subtitle, and keeps the
+                    // phantom job from aborting the menu's own
+                    // auto read (user report with photo,
+                    // 2026-11-28 (Sat)).
+                    self.logger.record("subtitle_menu_suppressed", seconds: seconds,
+                                       fields: ["text": changed])
+                } else if self.collectionMode {
+                    self.collectLine(changed, confidence: result.confidence,
+                                     top: result.top, videoSize: result.videoSize,
+                                     seconds: seconds)
+                } else {
+                // Interface fragments (weapon names, prompts, signage) are
+                // not dialogue: feeding them to the subtitle translator only
+                // produces failures and noise, so they are dropped here and
+                // left for the future reading mode to handle properly.
+                let allLines = changed.components(separatedBy: "\n")
+                let keptLines = allLines.filter { !Self.isUIFragmentLine($0) }
+                let droppedLines = allLines.filter { Self.isUIFragmentLine($0) }
+                if keptLines.isEmpty {
+                    self.discardedLines += allLines.count
+                    self.logger.record("ui_fragment_discarded", seconds: seconds,
+                                       fields: ["text": changed, "lines": allLines.count])
+                } else {
+                    if !droppedLines.isEmpty {
+                        self.logger.record("ui_fragment_lines", seconds: seconds,
+                                           fields: ["dropped": droppedLines.joined(separator: "\n"),
+                                                    "from": changed])
+                    }
+                    let text = keptLines.joined(separator: "\n")
+                    self.nextID += 1
+                    let job = TranslationJob(id: self.nextID, text: text, seconds: seconds,
+                                             confidence: result.confidence, top: result.top,
+                                             videoSize: result.videoSize,
+                                             lineCount: keptLines.count,
+                                             generation: generation,
+                                             detectedAt: Date(),
+                                             frameAgeMilliseconds: result.frameAgeMilliseconds)
+                    self.detectedLines += job.lineCount
+                    self.noteSubtitleLines(keptLines)
+                    self.enqueueTranslationJob(job, atFront: false)
+                    self.logger.record("detected", id: job.id, seconds: seconds,
+                                       fields: ["text": text, "lines": job.lineCount,
+                                                "queue_depth": self.pending.count])
+                    self.processNextTranslation()
+                }
+                }
             } else if self.detector.current.isEmpty {
                 if Date().timeIntervalSince(self.lastDisplayAt) > 0.7 {
-                    self.overlay.clear()
+                    self.overlay?.clear()
+                    self.noteSubtitleCleared()
                 }
             }
         }
         source.onError = { [weak self] error in
+            guard let self, self.inputGeneration == generation else { return }
             fputs("Vision OCR: \(error)\n", stderr)
-            self?.logger.record("ocr_error", fields: ["reason": error.localizedDescription])
+            self.logger.record("ocr_error", fields: ["reason": error.localizedDescription])
+            // Watchdog: a run of OCR failures means the Vision stack is
+            // stuck, not that one frame was bad. Reset the OCR engine and
+            // keep going instead of failing every later frame the same way.
+            if !(error is CaptureError) {
+                self.consecutiveOCRErrors += 1
+                if self.consecutiveOCRErrors >= 5 {
+                    self.logger.record("ocr_watchdog",
+                                       fields: ["consecutive_errors": self.consecutiveOCRErrors,
+                                                "action": "reset_ocr"])
+                    self.source.resetOCR()
+                    self.consecutiveOCRErrors = 0
+                }
+            }
+            if error is CaptureError, !self.captureAlertShown {
+                self.captureAlertShown = true
+                let alert = NSAlert()
+                alert.messageText = "Capture failed"
+                alert.informativeText = error.localizedDescription
+                alert.runModal()
+                // Clear the dead input so the user can start again right
+                // away (e.g. after approving a permission prompt) instead
+                // of having to quit the app first.
+                self.captureAlertShown = false
+                self.stopInput()
+                self.updateControlUI()
+            }
         }
-        source.onReady = { [weak self] in self?.preview.title = "GTA VI Overlay — Phase A" }
+        source.onReady = { [weak self] in
+            guard let self, self.inputGeneration == generation else { return }
+            self.preview.title = self.source is CaptureSource ?
+                "FreeCapture — Live Capture" : "FreeCapture — Recording"
+            self.logger.record("input_ready")
+        }
         source.onEnd = { [weak self] in
-            guard let self else { return }
+            // A late end notification from a replaced source
+            // must not mark the NEW input ended (third review
+            // P2-15): every stop and begin bumps the
+            // generation, so a stale notification is
+            // recognised by it alone.
+            guard let self, self.inputGeneration == generation else { return }
             self.sourceEnded = true
             self.logger.record("source_end")
             self.writeSummaryIfReady()
+            self.updateControlUI()
+        }
+        source.setJapaneseOCR(collectionMode)
+        autoReadTimer?.invalidate()
+        autoReadTimer = Timer.scheduledTimer(withTimeInterval: 2.0, repeats: true) {
+            [weak self] _ in self?.maybeAutoRead()
+        }
+        instructionTimer?.invalidate()
+        instructionTimer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) {
+            [weak self] _ in self?.scanForInstruction()
+        }
+        healthTimer?.invalidate()
+        healthTimer = Timer.scheduledTimer(withTimeInterval: 2.0, repeats: true) {
+            [weak self] _ in self?.healthTick()
         }
         source.start()
+        updateControlUI()
+    }
+
+    /// The one way into the subtitle queue (third review
+    /// P2-01): fresh detections and retries alike pass the same
+    /// cap and the same expiry. Retries used to re-enter with a
+    /// bare insert at the front — no cap, no age check — so a
+    /// struggling translator could pile stale retries ahead of
+    /// live dialogue. The cap itself is review item 16: a
+    /// stalled translator otherwise lets the queue grow without
+    /// bound. A job older than twenty seconds is not a live
+    /// subtitle anymore; either way the dropped job is counted
+    /// as late, never silently.
+    private func enqueueTranslationJob(_ job: TranslationJob, atFront: Bool) {
+        if Date().timeIntervalSince(job.detectedAt) > 20 {
+            lateLines += job.lineCount
+            logger.record("translation_dropped_late", id: job.id,
+                          seconds: job.seconds,
+                          fields: ["text": job.text,
+                                   "lines": job.lineCount,
+                                   "reason": "expired"])
+            return
+        }
+        if pending.count >= 24 {
+            let stale = pending.removeFirst()
+            lateLines += stale.lineCount
+            logger.record("translation_dropped_late", id: stale.id,
+                          seconds: stale.seconds,
+                          fields: ["text": stale.text,
+                                   "lines": stale.lineCount,
+                                   "reason": "queue_cap"])
+        }
+        if atFront {
+            pending.insert(job, at: 0)
+        } else {
+            pending.append(job)
+        }
     }
 
     private func processNextTranslation() {
         guard !translating else { return }
         guard !pending.isEmpty else { writeSummaryIfReady(); return }
         let job = pending.removeFirst()
+        // Expiry is verified again at dequeue (fourth review
+        // 4R.1): a job that was fresh when enqueued can wait
+        // behind a struggling translator past its twenty
+        // seconds, and translating it would only produce a
+        // stale line. It is counted late, never silently, and
+        // the next job gets its turn.
+        if Date().timeIntervalSince(job.detectedAt) > 20 {
+            lateLines += job.lineCount
+            logger.record("translation_dropped_late", id: job.id,
+                          seconds: job.seconds,
+                          fields: ["text": job.text,
+                                   "lines": job.lineCount,
+                                   "reason": "expired_at_dequeue"])
+            processNextTranslation()
+            return
+        }
         translating = true
         logger.record("translation_started", id: job.id, seconds: job.seconds,
                       fields: ["attempt": job.attempt, "queue_depth": pending.count])
-        Task { [weak self] in
+        translationTask = Task { [weak self] in
             guard let self else { return }
             do {
-                let translation = try await self.translator.translate(job.text)
+                // Plamo access is serialized by priority
+                // (fourth review 4R.1): subtitles hold the top
+                // priority, so this waits only for a lower-
+                // priority request already in flight. A
+                // cancelled wait is a cancellation, not a
+                // translation failure.
+                guard await self.translationScheduler.acquire(priority: .subtitle) else {
+                    throw CancellationError()
+                }
+                let rawTranslation: String
+                do {
+                    rawTranslation = try await self.translator.translate(job.text)
+                } catch {
+                    self.translationScheduler.release()
+                    throw error
+                }
+                self.translationScheduler.release()
                 await MainActor.run {
-                    self.overlay.show(translation, above: job.top, videoSize: job.videoSize)
+                    // The input was stopped or replaced while this job
+                    // was translating: its result belongs to a video that
+                    // is gone, so it is dropped, never displayed. The
+                    // stale completion changes NOTHING else (fourth
+                    // review 2R.2): the newer input owns the translating
+                    // flag and the queue — clearing the flag here let
+                    // this old task start a second translation alongside
+                    // the new input's.
+                    guard job.generation == self.inputGeneration else {
+                        return
+                    }
+                    // Expiry is verified a third time, at the
+                    // display gate (fourth review 4R.1): a
+                    // translation that finished past the job's
+                    // twenty seconds is not shown, however good
+                    // it is — the moment it belonged to is gone.
+                    // The job is counted late and the queue
+                    // moves on.
+                    if Date().timeIntervalSince(job.detectedAt) > 20 {
+                        self.lateLines += job.lineCount
+                        self.logger.record("translation_dropped_late", id: job.id,
+                                           seconds: job.seconds,
+                                           fields: ["text": job.text,
+                                                    "lines": job.lineCount,
+                                                    "reason": "expired_at_display"])
+                        self.translating = false
+                        self.processNextTranslation()
+                        return
+                    }
+                    let translation = self.unifySpeakerLabels(source: job.text,
+                                                               translation: rawTranslation,
+                                                               jobID: job.id)
+                    // The translation exists from here on, whether
+                    // or not it ends up on screen (review: keep
+                    // translated and displayed as separate metrics).
+                    self.translatedLines += translation
+                        .components(separatedBy: "\n").count
+                    if Self.hasPoliteForm(translation) {
+                        self.logger.record("quality_note", id: job.id, seconds: job.seconds,
+                                           fields: ["kind": "polite_form",
+                                                    "translation": translation])
+                    }
+                    if self.subtitlesEnabled {
+                        self.overlay?.show(translation, above: job.top, videoSize: job.videoSize)
+                        self.noteSubtitleShown(translation)
+                        // Counted only when actually shown, by the
+                        // lines of the translation itself (review
+                        // item 29): with subtitles off this used to
+                        // count displays that never happened.
+                        self.displayedLines += translation
+                            .components(separatedBy: "\n").count
+                    }
                     self.lastDisplayAt = Date()
-                    self.displayedLines += job.lineCount
+                    // Dialogue is back on screen: an auto-shown reading
+                    // panel is stale now, so it steps aside. A panel the
+                    // user opened manually stays.
+                    if self.readingPanelAutoShown {
+                        self.readingPanel?.orderOut(nil)
+                        self.readingPanelAutoShown = false
+                        self.lastAutoReadFingerprint = ""
+                    }
+                    // The in-place chips sit on the video itself, so a
+                    // subtitle display replaces them (for a manual read
+                    // the panel still holds the text).
+                    if self.readingOverlayShown {
+                        self.readingOverlay?.orderOut(nil)
+                        self.readingOverlayShown = false
+                    }
                     self.logger.record("displayed", id: job.id, seconds: job.seconds,
                                        fields: ["translation": translation, "lines": job.lineCount,
-                                                "overlay_visible": self.overlay.isVisible,
-                                                "queue_depth": self.pending.count])
+                                                "overlay_visible": self.overlay?.isVisible ?? false,
+                                                "queue_depth": self.pending.count,
+                                                "display_latency_ms": job.frameAgeMilliseconds +
+                                                    Date().timeIntervalSince(job.detectedAt) * 1_000])
                     print("Translation: \(translation)")
                     self.translating = false
                     // Every detected block gets a visible interval, including fast changes.
@@ -139,13 +960,42 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
                 }
             } catch {
                 await MainActor.run {
+                    // Same ownership rule as the success path
+                    // (fourth review 2R.2): a stale failure
+                    // changes nothing — no flag reset, no retry,
+                    // no failure count against the new input.
+                    guard job.generation == self.inputGeneration else {
+                        return
+                    }
+                    // A cancelled job is neither garbage nor a
+                    // failure and is never retried (third review,
+                    // cancellation propagation): the underlying
+                    // URLSession request was already cancelled
+                    // with the task.
+                    if error is CancellationError {
+                        self.translating = false
+                        self.processNextTranslation()
+                        return
+                    }
+                    // OCR noise is not a translation failure: the block was
+                    // never a subtitle, so it leaves the queue quietly and is
+                    // counted separately in the summary.
+                    if case TranslationError.garbageInput = error {
+                        self.discardedLines += job.lineCount
+                        self.logger.record("translation_discarded", id: job.id,
+                                           seconds: job.seconds,
+                                           fields: ["text": job.text])
+                        self.translating = false
+                        self.processNextTranslation()
+                        return
+                    }
                     self.logger.record("translation_error", id: job.id, seconds: job.seconds,
                                        fields: ["attempt": job.attempt,
                                                 "reason": error.localizedDescription])
                     if job.attempt < 2 {
                         var retry = job
                         retry.attempt += 1
-                        self.pending.insert(retry, at: 0)
+                        self.enqueueTranslationJob(retry, atFront: true)
                     } else {
                         self.failedLines += job.lineCount
                         fputs("Translation failed for line \(job.id): \(error.localizedDescription)\n", stderr)
@@ -157,16 +1007,173 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         }
     }
 
+    /// True when a detected block carries a speaker-labelled
+    /// dialogue line ("Local: You want a problem with me, bro?").
+    /// Menu and map text in the subtitle band is labels, prices
+    /// and place cards — a 1–3 word capitalized label, a colon
+    /// and actual speech after it is the shape of a subtitle,
+    /// not of a menu row. Used to exempt live dialogue from the
+    /// menu gate (see the onResult handler).
+    private static func looksLikeDialogue(_ text: String) -> Bool {
+        for rawLine in text.components(separatedBy: "\n") {
+            var line = rawLine.trimmingCharacters(in: .whitespaces)
+            if line.hasPrefix("-") {
+                line = String(line.dropFirst())
+                    .trimmingCharacters(in: .whitespaces)
+            }
+            guard let colon = line.firstIndex(of: ":") else { continue }
+            let label = line[line.startIndex..<colon]
+            let rest = line[line.index(after: colon)...]
+                .trimmingCharacters(in: .whitespaces)
+            guard rest.count >= 2 else { continue }
+            let words = label.split(separator: " ")
+            guard (1...3).contains(words.count) else { continue }
+            let labelOK = words.allSatisfy { word in
+                word.first?.isUppercase == true
+                    && word.allSatisfy {
+                        $0.isLetter || $0 == "'" || $0 == "-" || $0 == "."
+                    }
+            }
+            if labelOK { return true }
+        }
+        return false
+    }
+
+    /// True when a line is a user-interface fragment rather than dialogue:
+    /// a few words with no lowercase letters and no sentence punctuation
+    /// ("PICK UP", "RANGE", "L1 BASEBALL BAT"), or a short parenthesized
+    /// scrap such as "(Ti)". Shouted dialogue keeps its punctuation and
+    /// speaker lines keep their colon, so both survive the filter.
+    private static func isUIFragmentLine(_ line: String) -> Bool {
+        let trimmed = line.trimmingCharacters(in: .whitespaces)
+        guard !trimmed.isEmpty else { return false }
+        // Prices, clocks and handles are machine tokens, not dialogue:
+        // strip digits, currency signs and punctuation and at most one
+        // letter remains ("$10,016", "12:27", "$856 C"). The comma in
+        // "$10,016" used to exempt it via the punctuation rule below,
+        // so this check has to run first. A lone "@handle" is the same
+        // kind of token (in-game social-media bylines ride the subtitle
+        // band and burned a translation attempt every few seconds).
+        let lettersOnly = trimmed.unicodeScalars.filter { CharacterSet.letters.contains($0) }
+        if lettersOnly.count <= 1 { return true }
+        if trimmed.hasPrefix("@"), !trimmed.contains(" ") { return true }
+        if trimmed.range(of: #"^\([A-Za-z0-9]{1,3}\)$"#, options: .regularExpression) != nil {
+            return true
+        }
+        if trimmed.range(of: #"^[^:]{1,24}:\s"#, options: .regularExpression) != nil {
+            return false
+        }
+        let words = trimmed.split(whereSeparator: { $0 == " " || $0 == "\t" })
+        guard trimmed.range(of: "[.!?,]", options: .regularExpression) == nil else { return false }
+        // Title-Case screen text: place-name cards and labels ("Laval 214",
+        // "Pelican Valley", "48 Te") are not all-caps, so the rule below
+        // misses them. When every word starts with a capital (or has no
+        // letters, like a route number) and none starts lowercase, it is
+        // signage, not dialogue: real dialogue almost always carries a
+        // lowercase function word or sentence punctuation. The cap is
+        // six words, not four: a weapon pickup prompt carries a
+        // button hint in front ("+ L1 KLOSE K17 PISTOL" is five
+        // words) and the old cap let it through as a subtitle five
+        // times in one session (2026-11-28 (Sat)).
+        if (2...6).contains(words.count),
+           words.allSatisfy({ word in
+               guard let first = word.first else { return true }
+               return first.isUppercase || !first.isLetter
+           }) {
+            return true
+        }
+        // A single Title-Case word is a place card too:
+        // "Crosstown" and "Downtown" were shown as subtitles
+        // on 2026-11-28 (Sat) 16:47 because the rule above
+        // starts at two words. The six-letter floor keeps
+        // one-word dialogue and character names ("Jason",
+        // "Lucia", "Sorry") out of the filter; district
+        // names are longer.
+        if words.count == 1, let word = words.first,
+           word.count >= 6,
+           let first = word.first, first.isUppercase,
+           word.dropFirst().contains(where: { $0.isLowercase }) {
+            return true
+        }
+        guard words.count <= 4 else { return false }
+        guard trimmed.range(of: "[a-z]", options: .regularExpression) == nil else { return false }
+        guard trimmed.range(of: "[A-Z0-9]", options: .regularExpression) != nil else { return false }
+        return true
+    }
+
+    /// Keeps one Japanese rendering per English speaker label for the whole
+    /// session: the first translation seen wins, and later variants are
+    /// rewritten to it before display, so a character never changes name
+    /// between lines.
+    private func unifySpeakerLabels(source: String, translation: String, jobID: Int) -> String {
+        let sourceLines = source.components(separatedBy: "\n")
+        var translatedLines = translation.components(separatedBy: "\n")
+        guard sourceLines.count == translatedLines.count else { return translation }
+        for index in sourceLines.indices {
+            guard let speaker = Self.speakerLabel(of: sourceLines[index]) else { continue }
+            let line = translatedLines[index]
+            guard let separator = line.range(of: "：") ?? line.range(of: ": ") else { continue }
+            var label = String(line[line.startIndex..<separator.lowerBound])
+                .trimmingCharacters(in: .whitespaces)
+            var prefix = ""
+            if label.hasPrefix("- ") {
+                prefix = "- "
+                label = String(label.dropFirst(2))
+            }
+            guard !label.isEmpty, label.count <= 16 else { continue }
+            let rest = String(line[separator.upperBound...])
+                .trimmingCharacters(in: .whitespaces)
+            if let canonical = speakerLabels[speaker] {
+                if canonical != label {
+                    translatedLines[index] = prefix + canonical + "：" + rest
+                    logger.record("speaker_unified", id: jobID,
+                                  fields: ["speaker": speaker, "from": label, "to": canonical])
+                }
+            } else {
+                speakerLabels[speaker] = label
+            }
+        }
+        return translatedLines.joined(separator: "\n")
+    }
+
+    /// The English speaker label at the start of a source line, if any
+    /// ("Manager" in "Manager: Please...", also after a "- " marker).
+    private static func speakerLabel(of line: String) -> String? {
+        var text = line.trimmingCharacters(in: .whitespaces)
+        if text.hasPrefix("- ") { text = String(text.dropFirst(2)) }
+        guard let colon = text.range(of: ": ") else { return nil }
+        let label = String(text[text.startIndex..<colon.lowerBound])
+        guard !label.isEmpty, label.count <= 24,
+              label.range(of: #"^[A-Za-z0-9][A-Za-z0-9 .'-]*$"#, options: .regularExpression) != nil
+        else { return nil }
+        return label
+    }
+
+    /// Polite です/ます endings read as a register slip in shouted or
+    /// pleading dialogue. Flagged in the log for the quality audit only;
+    /// the displayed text is not altered.
+    private static func hasPoliteForm(_ translation: String) -> Bool {
+        translation.components(separatedBy: "\n").contains {
+            $0.contains("です") || $0.contains("ます。") || $0.contains("ます！") ||
+                $0.hasSuffix("ます") || $0.contains("ました")
+        }
+    }
+
     private func writeSummaryIfReady() {
         guard sourceEnded, !translating, pending.isEmpty, !summaryWritten else { return }
         summaryWritten = true
         logger.record("summary", fields: ["detected_lines": detectedLines,
                                           "displayed_lines": displayedLines,
-                                          "failed_lines": failedLines])
+                                          "translated_lines": translatedLines,
+                                          "failed_lines": failedLines,
+                                          "discarded_lines": discardedLines,
+                                          "late_lines": lateLines])
     }
 
-    private func videoURL(arguments: [String]) -> URL? {
-        if let path = arguments.dropFirst().first {
+    /// A video file named on the command line, if any. Interactive use goes
+    /// through the control window's open panel; launch never forces a dialog.
+    private func fileArgument(arguments: [String]) -> URL? {
+        if let path = arguments.dropFirst().first(where: { !$0.hasPrefix("--") }) {
             let url = URL(fileURLWithPath: (path as NSString).expandingTildeInPath)
             if FileManager.default.fileExists(atPath: url.path) { return url }
             let alert = NSAlert()
@@ -178,25 +1185,70 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         let local = URL(fileURLWithPath: FileManager.default.currentDirectoryPath)
             .appendingPathComponent("misuzu_demo.mp4")
         if FileManager.default.fileExists(atPath: local.path) { return local }
-        let panel = NSOpenPanel()
-        panel.message = "Choose a recording with English subtitles"
-        panel.allowedContentTypes = [.movie, .mpeg4Movie]
-        panel.allowsMultipleSelection = false
-        return panel.runModal() == .OK ? panel.url : nil
+        return nil
     }
 
     func windowWillClose(_ notification: Notification) {
-        NSApp.terminate(nil)
+        // Closing the preview stops the input and returns to the control
+        // window; quitting is explicit (menu, Cmd+Q, or the 終了 button).
+        if (notification.object as? NSWindow) === preview {
+            stopInput()
+            controlWindow?.makeKeyAndOrderFront(nil)
+        }
+    }
+
+    /// Quitting mid-recording must not kill the writer before it has
+    /// finished: an unfinished MP4 has no index and will not play.
+    /// Termination waits (through .terminateLater) until the recording
+    /// is safely on disk.
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        // Any unfinished recording holds the quit, not just the
+        // current input's: a recording detached by an input switch
+        // or a closed preview is unreachable through `source`, and
+        // quitting used to kill its save mid-write (third review
+        // P0-01). The current input's recording is stopped here;
+        // detached finishes complete on their own, and the wait
+        // ends when the process-wide registry empties.
+        guard CaptureRecorder.hasAnyUnfinishedRecording else {
+            logger.flush()
+            return .terminateNow
+        }
+        recordTimer?.invalidate()
+        recordTimer = nil
+        if let capture = source as? CaptureSource, capture.hasUnfinishedRecording {
+            capture.stopRecording { [weak self] outcome in
+                self?.applyRecordingOutcome(outcome)
+            }
+        }
+        Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { timer in
+            guard !CaptureRecorder.hasAnyUnfinishedRecording else { return }
+            timer.invalidate()
+            self.logger.flush()
+            NSApp.reply(toApplicationShouldTerminate: true)
+        }
+        return .terminateLater
     }
 
     func applicationWillTerminate(_ notification: Notification) {
         source?.stop()
         translator?.stop()
         overlay?.close()
+        // close(), not flush() (fourth review 4R.1): logging
+        // ends here — drain, synchronize and close the file
+        // in order instead of leaving the handle to deinit.
+        logger.close()
     }
 
     func applicationDidResignActive(_ notification: Notification) {
-        overlay?.orderOut(nil)
+        // The overlays deliberately stay up while the app is
+        // inactive: during play the user is on the PS5, not on
+        // this Mac, and any click on another Mac window used to
+        // order the subtitle overlay out — translations kept
+        // being produced but were never seen (overlay_visible=
+        // false for whole dialogue scenes, 2026-11-28 (Sat),
+        // reported live as the subtitles having "died"). The
+        // panels are click-through and non-activating with
+        // hidesOnDeactivate = false; persistence is their design.
     }
 
     func applicationDidBecomeActive(_ notification: Notification) {
@@ -205,12 +1257,2103 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
     func windowDidMove(_ notification: Notification) { alignOverlay() }
     func windowDidResize(_ notification: Notification) { alignOverlay() }
-    func windowDidMiniaturize(_ notification: Notification) { overlay.orderOut(nil) }
+    func windowDidMiniaturize(_ notification: Notification) {
+        guard (notification.object as? NSWindow) == preview else { return }
+        overlay.orderOut(nil); readingOverlay?.orderOut(nil); instructionOverlay?.orderOut(nil)
+    }
     func windowDidDeminiaturize(_ notification: Notification) { alignOverlay() }
+    func windowDidEnterFullScreen(_ notification: Notification) { alignOverlay() }
+    func windowDidExitFullScreen(_ notification: Notification) { alignOverlay() }
+
+    // MARK: - Control window and menu
+
+    private func heading(_ text: String) -> NSTextField {
+        let label = NSTextField(labelWithString: text)
+        label.font = .systemFont(ofSize: 12, weight: .semibold)
+        label.textColor = .secondaryLabelColor
+        return label
+    }
+
+    private func caption(_ text: String) -> NSTextField {
+        let label = NSTextField(labelWithString: text)
+        label.font = .systemFont(ofSize: 11)
+        label.textColor = .tertiaryLabelColor
+        return label
+    }
+
+    private func buildMenu() {
+        let mainMenu = NSMenu()
+        let appItem = NSMenuItem()
+        mainMenu.addItem(appItem)
+        let appMenu = NSMenu()
+        appItem.submenu = appMenu
+        appMenu.addItem(NSMenuItem(title: "FreeCaptureについて",
+                                   action: #selector(NSApplication.orderFrontStandardAboutPanel(_:)),
+                                   keyEquivalent: ""))
+        appMenu.addItem(.separator())
+        let show = NSMenuItem(title: "コントロールを表示", action: #selector(showControlWindow),
+                              keyEquivalent: "0")
+        show.target = self
+        appMenu.addItem(show)
+        appMenu.addItem(.separator())
+        appMenu.addItem(NSMenuItem(title: "FreeCaptureを終了",
+                                   action: #selector(NSApplication.terminate(_:)),
+                                   keyEquivalent: "q"))
+        NSApp.mainMenu = mainMenu
+    }
+
+    private func buildControlWindow() {
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 500, height: 800),
+                              styleMask: [.titled, .closable, .miniaturizable],
+                              backing: .buffered, defer: false)
+        window.title = "FreeCapture"
+        window.isReleasedWhenClosed = false
+
+        let titleLabel = NSTextField(labelWithString: "FreeCapture")
+        titleLabel.font = .systemFont(ofSize: 22, weight: .bold)
+        let subtitleLabel = caption("キャプチャ映像の英語字幕を、その場で日本語に訳して重ねます")
+        let header = NSStackView(views: [titleLabel, subtitleLabel])
+        header.orientation = .vertical
+        header.alignment = .leading
+        header.spacing = 2
+
+        let captureButton = NSButton(title: "キャプチャで開始（PS5）", target: self,
+                                     action: #selector(startCaptureFromUI))
+        captureButton.bezelStyle = .rounded
+        captureButton.bezelColor = .controlAccentColor
+        captureStartButton = captureButton
+        let fileButton = NSButton(title: "動画ファイルを開く…", target: self,
+                                  action: #selector(openFileFromUI))
+        fileButton.bezelStyle = .rounded
+        fileStartButton = fileButton
+        let inputRow = NSStackView(views: [captureButton, fileButton])
+        inputRow.orientation = .horizontal
+        inputRow.spacing = 8
+
+        let status = NSTextField(labelWithString: "入力を選んでください")
+        status.textColor = .secondaryLabelColor
+        inputStatusLabel = status
+
+        let toggle = NSButton(checkboxWithTitle: "字幕を表示", target: self,
+                              action: #selector(toggleSubtitles))
+        toggle.state = .on
+        subtitleToggle = toggle
+
+        let snapButton = NSButton(title: "表示中を画像で保存", target: self,
+                                  action: #selector(saveSnapshot))
+        snapButton.bezelStyle = .rounded
+        snapButton.isEnabled = false
+        snapshotButton = snapButton
+        let snapStatus = caption("")
+        snapshotStatus = snapStatus
+        let snapRow = NSStackView(views: [snapButton, snapStatus])
+        snapRow.orientation = .horizontal
+        snapRow.spacing = 8
+
+        let collectToggle = NSButton(checkboxWithTitle: "収集モード（日本語字幕を記録）",
+                                     target: self, action: #selector(toggleCollection))
+        collectToggle.state = UserDefaults.standard.bool(forKey: "collectionMode") ? .on : .off
+        collectionToggle = collectToggle
+        let collectStatus = caption(UserDefaults.standard.bool(forKey: "collectionMode")
+            ? "日本語字幕を記録します" : Self.collectionHint)
+        collectionStatus = collectStatus
+
+        let readButton = NSButton(title: "画面の文字を翻訳", target: self,
+                                  action: #selector(translateScreen))
+        readButton.bezelStyle = .rounded
+        readButton.isEnabled = false
+        readingButton = readButton
+        let readStatus = caption("")
+        readingStatus = readStatus
+        let readingRow = NSStackView(views: [readButton, readStatus])
+        readingRow.orientation = .horizontal
+        readingRow.spacing = 8
+        let readingCaption = caption("メニュー・店舗の購入画面・ゲーム内スマホなど、字幕以外の画面の文字をまとめて訳し、画面上の原文の隣と別パネルに表示します")
+
+        let quitButton = NSButton(title: "終了", target: self, action: #selector(quitApp))
+        quitButton.bezelStyle = .rounded
+
+        var views: [NSView] = [header,
+                               NSBox(), heading("入力"), inputRow, status,
+                               NSBox(), heading("字幕と翻訳"), toggle, snapRow, collectToggle, collectStatus,
+                               NSBox(), heading("読むモード（画面全体の文字）"), readingRow, readingCaption,
+                               NSBox(), heading("録画（キャプチャ入力のとき）")]
+        views += buildRecordControls()
+        views += [NSBox(), quitButton]
+
+        let stack = NSStackView(views: views)
+        stack.orientation = .vertical
+        stack.alignment = .leading
+        stack.spacing = 10
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        let content = NSView()
+        content.addSubview(stack)
+        NSLayoutConstraint.activate([
+            stack.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 20),
+            stack.trailingAnchor.constraint(lessThanOrEqualTo: content.trailingAnchor, constant: -20),
+            stack.topAnchor.constraint(equalTo: content.topAnchor, constant: 16),
+            stack.bottomAnchor.constraint(lessThanOrEqualTo: content.bottomAnchor, constant: -16)
+        ])
+        window.contentView = content
+        window.center()
+        controlWindow = window
+    }
+
+    private func updateControlUI() {
+        let canStart = source == nil || sourceEnded
+        captureStartButton?.isEnabled = canStart
+        fileStartButton?.isEnabled = canStart
+        snapshotButton?.isEnabled = source != nil
+        readingButton?.isEnabled = source != nil && !readingBusy
+        let isCapture = source is CaptureSource
+        recordButton?.isEnabled = isCapture
+        timerPopUp?.isEnabled = isCapture
+        durationField?.isEnabled = isCapture
+        endTimeField?.isEnabled = isCapture
+        if let capture = source as? CaptureSource {
+            inputStatusLabel?.stringValue = "キャプチャ中: \(capture.deviceName)"
+        } else if source != nil {
+            inputStatusLabel?.stringValue = sourceEnded ? "再生が終了しました" : "動画ファイルを再生中"
+        } else {
+            inputStatusLabel?.stringValue = "入力を選んでください"
+        }
+    }
+
+    @objc private func startCaptureFromUI() { startCapture(matching: nil) }
+
+    @objc private func openFileFromUI() {
+        let panel = NSOpenPanel()
+        panel.message = "Choose a recording with English subtitles"
+        panel.allowedContentTypes = [.movie, .mpeg4Movie]
+        panel.allowsMultipleSelection = false
+        if panel.runModal() == .OK, let url = panel.url { startFile(url) }
+    }
+
+    @objc private func toggleSubtitles() {
+        subtitlesEnabled = subtitleToggle?.state == .on
+        if !subtitlesEnabled {
+            overlay?.clear()
+            noteSubtitleCleared()
+            overlay?.orderOut(nil)
+        }
+    }
+
+    @objc private func showControlWindow() {
+        controlWindow?.makeKeyAndOrderFront(nil)
+        NSApp.activate(ignoringOtherApps: true)
+    }
+
+    @objc private func quitApp() { NSApp.terminate(nil) }
+
+    // MARK: - Collection mode
+
+    @objc private func toggleCollection() {
+        collectionMode = collectionToggle?.state == .on
+        UserDefaults.standard.set(collectionMode, forKey: "collectionMode")
+        source?.setJapaneseOCR(collectionMode)
+        // The detector's confirmation state is language-specific; start
+        // clean so half-confirmed English candidates cannot leak through.
+        detector = SubtitleChangeDetector()
+        logger.record("collection_mode", fields: ["on": collectionMode])
+        collectionStatus?.stringValue = collectionMode
+            ? "日本語字幕を記録します" : Self.collectionHint
+    }
+
+    private static let collectionHint =
+        "日本語版を遊ぶときにONにすると、日本語字幕をそのまま記録します（翻訳はしません）。用語辞典のもとになります"
+
+    /// Collection mode: the Japanese edition is on screen, so a confirmed
+    /// subtitle block is recorded to the corpus instead of translated,
+    /// and shown as-is so the user can see what was captured.
+    private func collectLine(_ text: String, confidence: Float, top: CGFloat,
+                             videoSize: CGSize, seconds: TimeInterval) {
+        // Only lines actually written count as recorded: a failed write
+        // used to be counted anyway, reporting a corpus that was not
+        // there.
+        if appendCorpus(text: text, confidence: confidence) {
+            collectedLines += text.components(separatedBy: "\n").count
+        }
+        if subtitlesEnabled {
+            overlay?.show(text, above: top, videoSize: videoSize)
+            noteSubtitleShown(text)
+        }
+        lastDisplayAt = Date()
+        logger.record("collected", seconds: seconds,
+                      fields: ["text": text, "confidence": confidence,
+                               "total": collectedLines])
+        collectionStatus?.stringValue = "記録済み \(collectedLines) 行（Application Support/GTAOverlay/corpus）"
+    }
+
+    /// Appends one entry to today's corpus file
+    /// (~/Library/Application Support/GTAOverlay/corpus/corpus-<date>.jsonl).
+    /// Corpus data stays on this machine, like the slang dictionary; it is
+    /// never part of the repository.
+    private func appendCorpus(text: String, confidence: Float) -> Bool {
+        let stampFormatter = DateFormatter()
+        stampFormatter.dateFormat = "yyyy-MM-dd"
+        stampFormatter.locale = Locale(identifier: "en_US_POSIX")
+        let todayStamp = stampFormatter.string(from: Date())
+        do {
+            if corpusHandle != nil, corpusDateStamp != todayStamp {
+                // The session crossed midnight: yesterday's file
+                // stops here (review item 36).
+                try? corpusHandle?.close()
+                corpusHandle = nil
+            }
+            if corpusHandle == nil {
+                try openCorpusFile(stamp: todayStamp)
+            }
+            let entry: [String: Any] = ["ts": ISO8601DateFormatter().string(from: Date()),
+                                        "text": text, "confidence": confidence]
+            var data = try JSONSerialization.data(withJSONObject: entry)
+            data.append(contentsOf: [0x0A])
+            do {
+                // The throwing write replaces FileHandle.write, whose
+                // failure was invisible here: the entry was counted as
+                // recorded whether it reached the disk or not.
+                try writeCorpus(data)
+            } catch {
+                // One reopen-and-retry (fourth review 4R.1): a
+                // handle can go stale under a live session, and a
+                // single transient failure should not end
+                // collection for the day.
+                try? corpusHandle?.close()
+                corpusHandle = nil
+                try openCorpusFile(stamp: todayStamp)
+                try writeCorpus(data)
+            }
+            return true
+        } catch {
+            // A write that fails even after the reopen is not
+            // transient: record it and stop collecting, rather
+            // than failing every line for the rest of the
+            // session (fourth review 4R.1).
+            logger.record("corpus_error", fields: ["reason": error.localizedDescription])
+            try? corpusHandle?.close()
+            corpusHandle = nil
+            collectionMode = false
+            collectionStatus?.stringValue = "記録を停止しました（書き込みエラー）"
+            return false
+        }
+    }
+
+    /// Opens today's corpus file for appending, validating its
+    /// tail first (see validateCorpusTail).
+    private func openCorpusFile(stamp: String) throws {
+        let dir = URL(fileURLWithPath: NSHomeDirectory())
+            .appendingPathComponent("Library/Application Support/GTAOverlay/corpus")
+        try FileManager.default.createDirectory(at: dir,
+                                                withIntermediateDirectories: true)
+        let file = dir.appendingPathComponent("corpus-\(stamp).jsonl")
+        if !FileManager.default.fileExists(atPath: file.path) {
+            FileManager.default.createFile(atPath: file.path, contents: nil)
+        }
+        let handle = try FileHandle(forWritingTo: file)
+        validateCorpusTail(file: file, handle: handle, stamp: stamp)
+        handle.seekToEndOfFile()
+        corpusHandle = handle
+        corpusDateStamp = stamp
+        corpusWritesSinceSync = 0
+        corpusLastSyncAt = Date()
+    }
+
+    /// Validates the tail of a corpus file before appending
+    /// (fourth review 4R.1): a crash mid-write leaves a torn
+    /// final line with no closing newline, and appending behind
+    /// it would glue the next entry onto the fragment and
+    /// corrupt both. The fragment is moved aside to
+    /// corpus-quarantine-<date>.log and the file is truncated
+    /// at the last complete line. Only the last 64 KB are
+    /// examined; if no newline exists in that window the cut
+    /// point cannot be located safely and the file is left as
+    /// it is.
+    private func validateCorpusTail(file: URL, handle: FileHandle, stamp: String) {
+        let size = handle.seekToEndOfFile()
+        guard size > 0 else { return }
+        let tailStart = size > 65_536 ? size - 65_536 : 0
+        handle.seek(toFileOffset: tailStart)
+        guard let tail = try? handle.read(upToCount: Int(size - tailStart)),
+              !tail.isEmpty, tail.last != 0x0A else { return }
+        guard let newline = tail.lastIndex(of: 0x0A) else {
+            // No complete line inside the examined window:
+            // only a fully examined file (tailStart == 0) has a
+            // known cut point — the whole file is one fragment.
+            guard tailStart == 0 else { return }
+            quarantineCorpusFragment(tail, stamp: stamp)
+            handle.truncateFile(atOffset: 0)
+            logger.record("corpus_quarantined", fields: ["bytes": tail.count])
+            return
+        }
+        let cut = tailStart + UInt64(newline + 1)
+        let fragment = tail.suffix(from: newline + 1)
+        guard !fragment.isEmpty else { return }
+        quarantineCorpusFragment(Data(fragment), stamp: stamp)
+        handle.truncateFile(atOffset: cut)
+        logger.record("corpus_quarantined", fields: ["bytes": fragment.count])
+    }
+
+    private func quarantineCorpusFragment(_ fragment: Data, stamp: String) {
+        let dir = URL(fileURLWithPath: NSHomeDirectory())
+            .appendingPathComponent("Library/Application Support/GTAOverlay/corpus")
+        let file = dir.appendingPathComponent("corpus-quarantine-\(stamp).log")
+        if !FileManager.default.fileExists(atPath: file.path) {
+            FileManager.default.createFile(atPath: file.path, contents: nil)
+        }
+        guard let handle = try? FileHandle(forWritingTo: file) else { return }
+        handle.seekToEndOfFile()
+        try? handle.write(contentsOf: fragment + Data([0x0A]))
+        try? handle.close()
+    }
+
+    /// Writes one corpus entry, synchronizing in batches
+    /// (fourth review 4R.1): every 32 entries or 5 seconds, so
+    /// a crash loses at most a few seconds of collection
+    /// instead of everything since the file was opened.
+    private func writeCorpus(_ data: Data) throws {
+        guard let handle = corpusHandle else {
+            throw CocoaError(.fileWriteUnknown)
+        }
+        try handle.write(contentsOf: data)
+        corpusWritesSinceSync += 1
+        if corpusWritesSinceSync >= 32
+            || Date().timeIntervalSince(corpusLastSyncAt) >= 5 {
+            try handle.synchronize()
+            corpusWritesSinceSync = 0
+            corpusLastSyncAt = Date()
+        }
+    }
+
+    // MARK: - Reading mode
+
+    /// Whole-screen UI labels whose natural Japanese is a fixed phrase,
+    /// not a literal translation (the user's rule: no katakana calques
+    /// like ロック for LOCKED). Matched per line, case-insensitively,
+    /// before the line is sent to the translator.
+    private static let readingFixedTerms: [String: String] = [
+        "locked": "施錠中",
+        "unlocked": "施錠が外れている",
+        "sold out": "売り切れ",
+        "equipped": "装備中",
+        "back": "戻る",
+        "confirm": "決定",
+        "cancel": "キャンセル",
+        "select": "選択",
+        "buy": "購入する",
+        "sell": "売却する",
+        "exit": "出る",
+        "open": "開く",
+        "close": "閉じる"
+    ]
+
+    /// The fixed terms actually used: the built-ins above, overridden and
+    /// extended by reading-terms.json in Application Support when present
+    /// (same pattern as slang.json), so the dictionary can grow without a
+    /// rebuild. Keys in the file are matched case-insensitively.
+    private static let readingTerms: [String: String] = {
+        var terms = readingFixedTerms
+        let url = URL(fileURLWithPath: NSHomeDirectory())
+            .appendingPathComponent("Library/Application Support/GTAOverlay/reading-terms.json")
+        if let data = try? Data(contentsOf: url),
+           let extra = try? JSONDecoder().decode([String: String].self, from: data) {
+            for (key, value) in extra { terms[key.lowercased()] = value }
+        }
+        return terms
+    }()
+
+    /// Reading mode, manual trigger: OCR the whole current frame,
+    /// translate every text block, and list source + translation in the
+    /// side panel. Shop screens and menus stay out of the subtitle
+    /// pipeline; this is where they belong.
+    @objc private func translateScreen() {
+        guard let source, let frame = source.latestFrame, !readingBusy else { return }
+        // The manual read shares the one-at-a-time full-screen OCR
+        // gate with the auto reader and the instruction scan
+        // (second review P1-01): concurrent Vision passes starved
+        // the pipeline into a freeze once before, so a press that
+        // finds the gate taken is dropped — with the status saying
+        // why — instead of piling another OCR onto the stack.
+        noteScreenOCRGateAge()
+        guard !screenOCRInFlight else {
+            readingStatus?.stringValue = screenOCRStalled
+                ? "読み取りが応答していません（自動で復旧します）"
+                : "他の読み取りが実行中です"
+            return
+        }
+        let dispatchID = takeScreenOCRGate()
+        // The generation is captured before the OCR starts, not
+        // after it completes (second review P1-02): a completion
+        // from a previous input must neither show its results nor
+        // reset the new input's busy state.
+        let generation = inputGeneration
+        readingBusy = true
+        readingButton?.isEnabled = false
+        readingStatus?.stringValue = "読み取り中…"
+        logger.record("reading_started", fields: [:])
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            guard let self else { return }
+            let blocks: [ScreenOCR.Block]
+            do {
+                blocks = ScreenOCR.mergeSentenceBlocks(
+                    try ScreenOCR().recognizeBlocks(frame))
+            } catch {
+                DispatchQueue.main.async {
+                    guard self.releaseScreenOCRGate(dispatchID: dispatchID) else { return }
+                    // A failed OCR is not a success heartbeat
+                    // (third review NEW-03): the failure is
+                    // recorded as scan-layer health regardless of
+                    // generation, but the UI below belongs to the
+                    // input that asked for the read.
+                    self.noteScreenOCRFailure(path: "manual", error: error)
+                    guard self.inputGeneration == generation else { return }
+                    self.readingBusy = false
+                    self.readingButton?.isEnabled = true
+                    self.readingStatus?.stringValue = "読み取りに失敗しました"
+                    self.logger.record("reading_error",
+                                       fields: ["reason": error.localizedDescription])
+                }
+                return
+            }
+            DispatchQueue.main.async {
+                guard self.releaseScreenOCRGate(dispatchID: dispatchID) else { return }
+                // The success stamp belongs to the input that
+                // asked for the read: a stale completion releases
+                // the gate and nothing more (third review NEW-04).
+                guard self.inputGeneration == generation else { return }
+                self.lastScreenOCRSuccessAt = Date()
+                self.readingTask = Task { [weak self] in
+                    guard let self else { return }
+                    var results: [(source: String, translation: String, bounds: CGRect)] = []
+                    for block in blocks {
+                        if Task.isCancelled { return }
+                        let translation = await self.translateReadingBlock(block.text,
+                                                                           priority: .manualReading)
+                        results.append((source: block.text, translation: translation,
+                                        bounds: block.bounds))
+                    }
+                    DispatchQueue.main.async {
+                        // The input changed while this screen was
+                        // being translated: these results describe
+                        // a screen that is gone (review item 28).
+                        // They are dropped without touching the new
+                        // input's state; stopInput owns the flags.
+                        guard self.inputGeneration == generation else { return }
+                        self.readingBusy = false
+                        self.readingButton?.isEnabled = true
+                        self.readingStatus?.stringValue = "\(results.count)件のテキストを訳しました"
+                        self.logger.record("reading_displayed", fields: ["blocks": results.count])
+                        if self.readingPanel == nil { self.readingPanel = ReadingPanel() }
+                        self.readingPanel?.show(blocks: results)
+                        self.readingOverlay?.show(blocks: results,
+                                                  videoSize: CGSize(width: CGFloat(frame.width),
+                                                                    height: CGFloat(frame.height)))
+                        self.readingOverlayShown = true
+                        self.lastReadingValidationAt = Date()
+                        self.readingShownFingerprint = Self.screenFingerprint(blocks)
+                        self.readingMismatchCount = 0
+                        self.logger.record("reading_overlay_displayed",
+                                           fields: ["blocks": results.count, "manual": true])
+                    }
+                }
+            }
+        }
+    }
+
+    /// Automatic reading mode: menu, shop and phone screens must be
+    /// translated like subtitles, without the user pressing anything
+    /// (user requirement). While the subtitle pipeline is idle, the
+    /// current frame is OCR'd whole every few seconds; when the screen
+    /// holds a menu-like amount of text whose content changed since the
+    /// last auto-read, it is translated and shown in the panel. When the
+    /// text goes away, the auto-shown panel hides itself.
+    private func maybeAutoRead() {
+        // Watchdog: a translation task that never finishes would wedge
+        // autoReadBusy forever and freeze whatever chips are on screen.
+        if autoReadBusy, let since = autoReadBusySince,
+           Date().timeIntervalSince(since) > 25 {
+            autoReadGeneration += 1
+            autoReadTask?.cancel()
+            autoReadTask = nil
+            autoReadBusy = false
+            autoReadBusySince = nil
+            logger.record("reading_auto_watchdog", fields: [:])
+        }
+        noteScreenOCRGateAge()
+        guard let source, !collectionMode, !recordingMute,
+              !readingBusy, !autoReadBusy, !screenOCRInFlight,
+              !translating, pending.isEmpty,
+              (detector.current.isEmpty || menuScreenActive),
+              Date().timeIntervalSince(lastDetectionAt) > 4,
+              // 2.5s, was 5: with the 2s timer the old value
+              // put a fresh menu's translation up to ~6s out
+              // ("display is slow", user report 2026-11-28
+              // (Sat) 16:46). Scans are Vision-gated now, so
+              // the extra attempts cannot pile up performs.
+              Date().timeIntervalSince(lastAutoReadAttemptAt) > 2.5,
+              let frame = source.latestFrame else { return }
+        autoReadBusy = true
+        autoReadBusySince = Date()
+        lastAutoReadAttemptAt = Date()
+        let dispatchID = takeScreenOCRGate()
+        // Captured before the OCR, like the manual read: the
+        // completion must be able to tell its results belong to
+        // an input that is already gone (second review P1-03).
+        let generation = inputGeneration
+        DispatchQueue.global(qos: .utility).async { [weak self] in
+            guard let self else { return }
+            let blocks: [ScreenOCR.Block]
+            do {
+                blocks = ScreenOCR.mergeSentenceBlocks(
+                    try ScreenOCR().recognizeBlocks(frame))
+            } catch {
+                DispatchQueue.main.async {
+                    guard self.releaseScreenOCRGate(dispatchID: dispatchID) else { return }
+                    // A failure is not a success heartbeat
+                    // (third review NEW-03): record it as such
+                    // and leave the success stamp alone.
+                    self.noteScreenOCRFailure(path: "auto", error: error)
+                    guard self.inputGeneration == generation else { return }
+                    self.autoReadBusy = false
+                    self.autoReadBusySince = nil
+                }
+                return
+            }
+            let totalChars = blocks.reduce(0) { $0 + $1.text.count }
+            let fingerprint = Self.screenFingerprint(blocks)
+            DispatchQueue.main.async {
+                guard self.releaseScreenOCRGate(dispatchID: dispatchID) else { return }
+                // A completion from a previous input drops its
+                // results here (second review P1-03); stopInput
+                // already reset that input's busy flags, and this
+                // completion must not touch the new input's —
+                // including its health stamp (third review NEW-04).
+                guard self.inputGeneration == generation else { return }
+                self.lastScreenOCRSuccessAt = Date()
+                self.noteScreenScanForMenu(blocks)
+                self.logger.record("reading_auto_check",
+                                   fields: ["blocks": blocks.count, "chars": totalChars])
+                if blocks.count >= 1, totalChars >= 30,
+                   !Self.fingerprintMatches(fingerprint, self.lastAutoReadFingerprint) {
+                    self.lastAutoReadFingerprint = fingerprint
+                    let autoGeneration = self.autoReadGeneration
+                    // The busy watchdog measures the TRANSLATION
+                    // phase from here; the OCR phase that led to
+                    // this point is bounded separately by the
+                    // gate stall and the health tick (third
+                    // review P1-04 note: manage OCR time and
+                    // translation time separately).
+                    self.autoReadBusySince = Date()
+                    self.autoReadTask = Task { [weak self] in
+                        guard let self else { return }
+                        var results: [(source: String, translation: String, bounds: CGRect)] = []
+                        var abandoned = false
+                        for block in blocks {
+                            if Task.isCancelled { return }
+                            // Dialogue outranks reading: while this
+                            // screen was being read, a subtitle may
+                            // have arrived — the translator is one
+                            // shared server, so stop feeding the
+                            // reading queue and drop the partial read
+                            // instead of making subtitles wait behind
+                            // a whole menu (user report, 2026-11-28
+                            // (Sat): subtitles abandoned while menu
+                            // chips were up).
+                            if !self.pending.isEmpty || self.translating {
+                                abandoned = true
+                                break
+                            }
+                            let translation = await self.translateReadingBlock(block.text,
+                                                                               priority: .autoReading)
+                            results.append((source: block.text, translation: translation,
+                                            bounds: block.bounds))
+                        }
+                        DispatchQueue.main.async {
+                            // A completion from a previous input
+                            // changes nothing here: stopInput owns
+                            // that input's flags now (P1-03).
+                            guard self.inputGeneration == generation else { return }
+                            // The request generation is verified
+                            // BEFORE any busy flag or fingerprint
+                            // is touched (fourth review P1-03): a
+                            // watchdog reset or a newer cycle owns
+                            // those now, and this stale completion
+                            // must not clear them.
+                            guard self.autoReadGeneration == autoGeneration else { return }
+                            self.autoReadBusy = false
+                            self.autoReadBusySince = nil
+                            if abandoned {
+                                // Not read after all: let a later
+                                // idle moment retry this screen.
+                                if self.lastAutoReadFingerprint == fingerprint {
+                                    self.lastAutoReadFingerprint = ""
+                                }
+                                self.logger.record(
+                                    "reading_auto_aborted",
+                                    fields: ["reason": "subtitle_priority"])
+                                return
+                            }
+                            // (The request generation was already
+                            // verified at the top of this completion,
+                            // before any state was touched.)
+                            if self.readingPanel == nil { self.readingPanel = ReadingPanel() }
+                            self.readingPanel?.show(blocks: results)
+                            self.readingPanelAutoShown = true
+                            self.readingOverlay?.show(blocks: results,
+                                                      videoSize: CGSize(width: CGFloat(frame.width),
+                                                                        height: CGFloat(frame.height)))
+                            self.readingOverlayShown = true
+                            self.autoReadOverlayShown = true
+                            self.autoReadShownFingerprint = fingerprint
+                            // Revalidation asks "are the chipped
+                            // items still on screen?", so its
+                            // fingerprint is the translated blocks
+                            // themselves — the whole-screen print
+                            // includes background lines that churn
+                            // behind a translucent menu and kept
+                            // failing the match on a static screen.
+                            self.readingShownFingerprint = results
+                                .flatMap { Self.fingerprintUnits(text: $0.source,
+                                                                 bounds: $0.bounds) }
+                                .joined(separator: "\n")
+                            self.readingMismatchCount = 0
+                            self.autoReadMismatchCount = 0
+                            self.logger.record("reading_overlay_displayed",
+                                               fields: ["blocks": results.count, "manual": false])
+                            self.readingStatus?.stringValue =
+                                "メニュー画面を自動で訳しました（\(results.count)件）"
+                            self.logger.record("reading_auto_displayed",
+                                               fields: ["blocks": results.count])
+                        }
+                    }
+                } else {
+                    // Clear only when the screen no longer
+                    // qualifies for auto-reading at all. The old
+                    // condition (fewer than three blocks) also
+                    // fired when the SAME sparse menu was still
+                    // on screen — its fingerprint matched, so
+                    // control landed here — and the display was
+                    // cleared, the fingerprint reset, and the
+                    // menu retranslated and redisplayed in a
+                    // loop (third review NEW-02). A screen that
+                    // still qualifies but is unchanged belongs
+                    // to revalidation, not to this branch.
+                    if blocks.isEmpty || totalChars < 30,
+                       self.readingPanelAutoShown {
+                        self.readingPanel?.orderOut(nil)
+                        self.readingPanelAutoShown = false
+                        self.readingOverlay?.orderOut(nil)
+                        self.readingOverlayShown = false
+                        self.autoReadOverlayShown = false
+                        self.autoReadShownFingerprint = ""
+                        self.lastAutoReadFingerprint = ""
+                        self.logger.record("reading_auto_cleared", fields: [:])
+                    }
+                    self.autoReadBusy = false
+                    self.autoReadBusySince = nil
+                }
+            }
+        }
+    }
+
+    /// On-screen instructions — mission prompts such as "You have
+    /// received a text from Lester. Open your phone and read the
+    /// text." — sit at the top-left of the screen, outside the subtitle
+    /// band, and reading mode's auto trigger ignores a lone short
+    /// prompt (it wants several blocks and stays out of the way while
+    /// dialogue shows), so instructions were never translated at all
+    /// (user report, 2026-11-28 (Sat)). This scan watches the top-left
+    /// and bottom prompt regions on its own one-second cadence,
+    /// independent of the subtitle pipeline, and revalidates the auto
+    /// reading display against the live screen while it is up: a
+    /// prompt seen unchanged on two consecutive
+    /// scans is translated once and shown as a chip beside the
+    /// original; when the prompt leaves the screen, the chip leaves
+    /// with it.
+    private func scanForInstruction() {
+        // Watchdog: a wedged scan would leave instructionBusy set
+        // forever, silently stopping prompt translation AND the
+        // reading-chip revalidation that rides this scan — one way
+        // stale menu chips could survive a screen change.
+        if instructionBusy, let since = instructionBusySince,
+           Date().timeIntervalSince(since) > 10 {
+            instructionBusy = false
+            instructionBusySince = nil
+            instructionTask?.cancel()
+            instructionTask = nil
+            instructionTranslatingText = ""
+            logger.record("instruction_watchdog", fields: [:])
+        }
+        noteScreenOCRGateAge()
+        guard let source, !collectionMode, !recordingMute,
+              !instructionBusy, !screenOCRInFlight,
+              let frame = source.latestFrame else { return }
+        instructionBusy = true
+        instructionBusySince = Date()
+        let dispatchID = takeScreenOCRGate()
+        let generation = inputGeneration
+        let subtitleText = detector.current
+        let subtitleLines = currentSubtitleLines()
+        DispatchQueue.global(qos: .utility).async { [weak self] in
+            guard let self else { return }
+            let blocks: [ScreenOCR.Block]
+            do {
+                blocks = ScreenOCR.mergeSentenceBlocks(
+                    try ScreenOCR().recognizeBlocks(frame))
+            } catch {
+                DispatchQueue.main.async {
+                    guard self.releaseScreenOCRGate(dispatchID: dispatchID) else { return }
+                    // A failure is not a success heartbeat
+                    // (third review NEW-03): record it as such
+                    // and leave the success stamp alone.
+                    self.noteScreenOCRFailure(path: "instruction", error: error)
+                    guard self.inputGeneration == generation else { return }
+                    self.instructionBusy = false
+                    self.instructionBusySince = nil
+                }
+                return
+            }
+            // Two watch areas. Top-left: help and mission prompts,
+            // keyed on the block's TOP edge because a three-line hint
+            // box dips well below the old bottom-edge cutoff (the
+            // flight rudder hint was missed that way). Money, ammo and
+            // the wanted level live top-right, excluded by the x
+            // limit. Bottom band: contextual prompts and name cards
+            // sitting above the subtitle line; whatever the subtitle
+            // pipeline is already showing is excluded so dialogue is
+            // never translated twice.
+            let topBlocks = blocks.filter {
+                $0.bounds.maxY >= 0.82 && $0.bounds.minY >= 0.58
+                    && $0.bounds.minX <= 0.55
+                    && Self.looksLikeInstruction($0.text)
+                    && !Self.matchesSubtitleLines($0.text, subtitleLines)
+            }
+            let bottomBlocks = blocks.filter { block in
+                block.bounds.minY <= 0.12 && block.bounds.maxY <= 0.30
+                    && block.bounds.midX >= 0.15 && block.bounds.midX <= 0.85
+                    && !block.text.contains(":")
+                    && (Self.looksLikeInstruction(block.text)
+                        || Self.looksLikeNameCard(block.text))
+                    && !Self.promptMatches(block.text, subtitleText)
+                    && !Self.matchesSubtitleLines(block.text, subtitleLines)
+            }
+            let subtitleExcluded = blocks.filter {
+                Self.looksLikeInstruction($0.text)
+                    && Self.matchesSubtitleLines($0.text, subtitleLines)
+            }.map(\.text)
+            let candidates = (topBlocks + bottomBlocks).map {
+                (text: $0.text, bounds: $0.bounds)
+            }
+            let screenFingerprint = Self.screenFingerprint(blocks)
+            let videoSize = CGSize(width: CGFloat(frame.width),
+                                   height: CGFloat(frame.height))
+            DispatchQueue.main.async {
+                guard self.releaseScreenOCRGate(dispatchID: dispatchID) else { return }
+                // Gate release first; the success stamp and the
+                // busy flags belong to the input that asked for
+                // the scan, so a stale completion changes
+                // nothing else (third review NEW-04).
+                guard self.inputGeneration == generation else { return }
+                self.lastScreenOCRSuccessAt = Date()
+                if !subtitleExcluded.isEmpty {
+                    self.logger.record("instruction_subtitle_excluded",
+                                       fields: ["text": subtitleExcluded.joined(separator: "\n"),
+                                                "stage": "candidate"])
+                }
+                self.noteScreenScanForMenu(blocks)
+                self.instructionBusy = false
+                self.instructionBusySince = nil
+                self.revalidateReadingChips(screenFingerprint: screenFingerprint)
+                self.handleInstructionCandidate(blocks: candidates,
+                                                videoSize: videoSize)
+            }
+        }
+    }
+
+    private func handleInstructionCandidate(
+        blocks candidates: [(text: String, bounds: CGRect)],
+        videoSize: CGSize) {
+        let text = candidates.map(\.text).joined(separator: "\n")
+        guard !candidates.isEmpty else {
+            instructionCandidateText = ""
+            if instructionOverlayShown || !instructionTranslatingText.isEmpty {
+                instructionMissCount += 1
+                if instructionMissCount >= 2 {
+                    if instructionOverlayShown {
+                        instructionOverlay?.orderOut(nil)
+                        instructionOverlayShown = false
+                        instructionShownText = ""
+                        logger.record("instruction_cleared", fields: [:])
+                    }
+                    // A prompt that left the screen while its
+                    // translation was in flight takes the
+                    // translation with it (third review P1-07:
+                    // candidate / translating / displayed are
+                    // separate states).
+                    if !instructionTranslatingText.isEmpty {
+                        instructionRequestID += 1
+                        instructionTask?.cancel()
+                        instructionTask = nil
+                        instructionTranslatingText = ""
+                    }
+                    instructionMissCount = 0
+                }
+            }
+            return
+        }
+        instructionMissCount = 0
+        if Self.promptMatches(text, instructionShownText) {
+            instructionCandidateText = text
+            return
+        }
+        // Already being translated: keep the candidate fresh
+        // and let the in-flight task finish (third review P1-07).
+        if Self.promptMatches(text, instructionTranslatingText) {
+            instructionCandidateText = text
+            return
+        }
+        // Tutorial boxes vanish within seconds (user report,
+        // 2026-11-28 (Sat)), so a substantial sentence — eight or
+        // more words across the candidate — is translated on first
+        // sight instead of waiting for a second stable scan; short
+        // candidates (name cards, labels) still need two sightings
+        // before they earn a translation.
+        let substantial = text.components(separatedBy: .whitespacesAndNewlines)
+            .filter { !$0.isEmpty }.count >= 8
+        guard substantial || Self.promptMatches(text, instructionCandidateText) else {
+            instructionCandidateText = text
+            logger.record("instruction_detected", fields: ["text": text])
+            return
+        }
+        // The same prompt on two consecutive scans: stable, translate.
+        // It enters the TRANSLATING state here; the SHOWN text is
+        // set only when the translation actually lands on screen
+        // (third review P1-07).
+        instructionCandidateText = text
+        instructionTranslatingText = text
+        let generation = inputGeneration
+        instructionRequestID += 1
+        let requestID = instructionRequestID
+        instructionTask?.cancel()
+        instructionTask = Task { [weak self] in
+            guard let self else { return }
+            var results: [(source: String, translation: String, bounds: CGRect)] = []
+            for candidate in candidates {
+                if Task.isCancelled { return }
+                let translation = await self.translateReadingBlock(candidate.text,
+                                                                   priority: .instruction)
+                results.append((source: candidate.text, translation: translation,
+                                bounds: candidate.bounds))
+            }
+            DispatchQueue.main.async {
+                // The prompt must still be the live candidate
+                // AND still the text this translation was started
+                // for: one that left the screen while its
+                // translation was in flight is never shown late
+                // (second review P1-07, third review P1-07).
+                // Identity is the request ID, not text
+                // similarity (fourth review P1-07): a prompt
+                // replaced by a similar one must not inherit
+                // this translation. The candidate match stays
+                // as a display check — the prompt must still
+                // be on screen to be shown.
+                guard self.inputGeneration == generation,
+                      requestID == self.instructionRequestID,
+                      Self.promptMatches(text, self.instructionCandidateText)
+                else { return }
+                // The scan can read a subtitle before the subtitle
+                // pipeline has detected it (both run on their own
+                // cadence); by the time the translation lands the
+                // subtitle is known, so check again and drop any
+                // result that is really a subtitle line.
+                let liveSubtitleLines = self.currentSubtitleLines()
+                let lateSubtitle = results.filter {
+                    Self.matchesSubtitleLines($0.source, liveSubtitleLines)
+                }
+                let results = results.filter {
+                    !Self.matchesSubtitleLines($0.source, liveSubtitleLines)
+                }
+                if !lateSubtitle.isEmpty {
+                    self.logger.record("instruction_subtitle_excluded",
+                                       fields: ["text": lateSubtitle.map(\.source)
+                                                    .joined(separator: "\n"),
+                                                "stage": "display"])
+                    if results.isEmpty {
+                        self.instructionTranslatingText = ""
+                        return
+                    }
+                }
+                // An empty translation is not a display: the
+                // prompt must not be marked shown when nothing
+                // was actually translated (fourth review P1-07).
+                let hasTranslation = results.contains {
+                    !$0.translation.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                }
+                guard hasTranslation else {
+                    self.instructionTranslatingText = ""
+                    self.logger.record("instruction_translation_empty",
+                                       fields: ["source": text])
+                    return
+                }
+                self.instructionShownText = text
+                self.instructionTranslatingText = ""
+                self.instructionOverlay?.show(blocks: results, videoSize: videoSize)
+                self.instructionOverlayShown = true
+                self.alignOverlay()
+                self.logger.record(
+                    "instruction_displayed",
+                    fields: ["source": text,
+                             "translation": results.map(\.translation)
+                                 .joined(separator: "\n")])
+            }
+        }
+    }
+
+    private func noteSubtitleLines(_ lines: [String]) {
+        let now = Date()
+        recentSubtitleLines.removeAll { now.timeIntervalSince($0.at) > 12 }
+        for line in lines where !line.trimmingCharacters(in: .whitespaces).isEmpty {
+            recentSubtitleLines.append((at: now, line: line))
+        }
+        if recentSubtitleLines.count > 64 {
+            recentSubtitleLines.removeFirst(recentSubtitleLines.count - 64)
+        }
+    }
+
+    /// Lines of the live subtitle plus those detected in the last
+    /// twelve seconds (a chip candidate may outlive the subtitle by
+    /// a scan or two). Main thread only.
+    private func currentSubtitleLines() -> [String] {
+        let now = Date()
+        var lines = recentSubtitleLines
+            .filter { now.timeIntervalSince($0.at) <= 12 }
+            .map(\.line)
+        lines += detector.current.components(separatedBy: "\n")
+        return lines.filter { !$0.trimmingCharacters(in: .whitespaces).isEmpty }
+    }
+
+    private static func normalizedWords(_ text: String) -> [String] {
+        text.lowercased()
+            .components(separatedBy: CharacterSet.alphanumerics
+                .union(CharacterSet(charactersIn: "'")).inverted)
+            .map { $0.trimmingCharacters(in: CharacterSet(charactersIn: "'")) }
+            .filter { !$0.isEmpty }
+    }
+
+    /// True when every line of `text` is (fuzzily) one of the given
+    /// subtitle lines: at least 60 % of the line's words occur in a
+    /// single subtitle line. Containment, not Jaccard — a block that
+    /// is one line of a longer subtitle has few words relative to
+    /// the whole, which is how the second line of a two-line
+    /// subtitle slipped past promptMatches (8/14 = 0.57 < 0.6).
+    /// A line of one or two words needs all of them to match.
+    static func matchesSubtitleLines(_ text: String, _ subtitleLines: [String]) -> Bool {
+        let subtitleSets = subtitleLines.map { Set(normalizedWords($0)) }
+            .filter { !$0.isEmpty }
+        guard !subtitleSets.isEmpty else { return false }
+        let lines = text.components(separatedBy: "\n")
+            .map(normalizedWords).filter { !$0.isEmpty }
+        guard !lines.isEmpty else { return false }
+        return lines.allSatisfy { words in
+            let needed = words.count <= 2 ? 1.0 : 0.6
+            return subtitleSets.contains { set in
+                Double(words.filter { set.contains($0) }.count) / Double(words.count) >= needed
+            }
+        }
+    }
+
+    /// A name card ("Uncle Donnie") is a short Title Case label of
+    /// two to four words, each capitalised with lowercase following —
+    /// which separates it from all-caps button bars ("SELECT X
+    /// BACK") and from sentence-case prompts (looksLikeInstruction).
+    private static func looksLikeNameCard(_ text: String) -> Bool {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.contains("\n"),
+              trimmed.count >= 4, trimmed.count <= 30 else { return false }
+        let words = trimmed.components(separatedBy: .whitespaces)
+            .filter { !$0.isEmpty }
+        guard (2...4).contains(words.count) else { return false }
+        return words.allSatisfy { word in
+            guard let first = word.first, first.isUppercase else { return false }
+            return word.dropFirst().contains { $0.isLowercase }
+        }
+    }
+
+    /// Auto-shown reading chips and the panel describe the screen
+    /// they were translated from; when the screen moves on, they
+    /// must not linger (user report, 2026-11-28 (Sat): pause-menu
+    /// chips stayed over gameplay). Auto-read itself only runs while
+    /// the subtitle pipeline is idle and needs seconds to translate,
+    /// so this revalidation rides the instruction scan's one-second
+    /// OCR instead: the display is cleared only after several
+    /// consecutive scans in which most of the shown lines are
+    /// gone (see fingerprintRetained). Navigating a menu moves
+    /// the selection highlight and makes single scans misread a
+    /// row or two; the two-miss version cleared live menu
+    /// translations while the user was still reading them
+    /// (user report, 2026-11-28 (Sat)).
+    /// Fingerprint of the screen the currently shown reading chips
+    /// were translated from, whichever path showed them (auto or the
+    /// manual button), with its own mismatch counter. The first
+    /// version of this check only tracked auto-shown chips, so a
+    /// manual display's chips outlived their menu indefinitely
+    /// (user report, 2026-11-28 (Sat), third report of lingering
+    /// menu translations).
+    private var readingShownFingerprint = ""
+    private var readingMismatchCount = 0
+    /// When the current instruction scan started; the scan's busy
+    /// flag has a watchdog because revalidation rides on it.
+    private var instructionBusySince: Date?
+
+    /// Until when the screen is treated as text-dense (a menu,
+    /// the map, a dialogue log) for subtitle purposes. The
+    /// full-screen scans keep extending the window while the
+    /// screen stays dense; see noteScreenScanForMenu.
+    private var menuScreenActiveUntil: Date = .distantPast
+    private var menuScreenActive: Bool { Date() < menuScreenActiveUntil }
+
+    /// A screen full of text blocks is reading-mode territory:
+    /// its lines are not live dialogue. The dialogue log's last
+    /// line sits inside the subtitle band, so without this gate
+    /// it was translated and plastered over the menu as a
+    /// subtitle, and the phantom job kept aborting the menu's
+    /// own auto read via the subtitle-priority check (user
+    /// report with photo, 2026-11-28 (Sat)).
+    /// Fingerprint of the previous text-dense scan. The gate
+    /// arms only when two consecutive dense scans show the
+    /// SAME screen: menus are static, gameplay is not. The
+    /// density-only versions armed mid-drive whenever the
+    /// HUD cluster (objective text, distance marker, street
+    /// name, the subtitle itself) crossed the block count,
+    /// and ate live dialogue in bursts (session 08E06198,
+    /// 2026-11-28 (Sat): eight lines suppressed while
+    /// driving). A scan that is sparse, or dense but
+    /// different from the last one, releases the gate at
+    /// once — leaving a menu must not mute the first lines
+    /// spoken either (first version, same day 16:18).
+    private var lastDenseScanFingerprint = ""
+
+    private func noteScreenScanForMenu(_ blocks: [ScreenOCR.Block]) {
+        let totalChars = blocks.reduce(0) { $0 + $1.text.count }
+        guard blocks.count >= 6, totalChars >= 60 else {
+            lastDenseScanFingerprint = ""
+            menuScreenActiveUntil = .distantPast
+            return
+        }
+        let fingerprint = Self.screenFingerprint(blocks)
+        if !lastDenseScanFingerprint.isEmpty,
+           Self.fingerprintMatches(fingerprint, lastDenseScanFingerprint) {
+            menuScreenActiveUntil = Date().addingTimeInterval(3)
+        } else {
+            menuScreenActiveUntil = .distantPast
+        }
+        lastDenseScanFingerprint = fingerprint
+    }
+
+    private func revalidateReadingChips(screenFingerprint: String) {
+        guard readingOverlayShown || readingPanelAutoShown else {
+            readingMismatchCount = 0
+            return
+        }
+        lastReadingValidationAt = Date()
+        let shown = !readingShownFingerprint.isEmpty
+            ? readingShownFingerprint : autoReadShownFingerprint
+        guard !shown.isEmpty else { return }
+        if Self.fingerprintRetained(screenFingerprint, shown: shown) {
+            readingMismatchCount = 0
+            return
+        }
+        readingMismatchCount += 1
+        // Hold the display through brief churn: a retranslation
+        // of the new screen usually lands within a few scans and
+        // replaces the chips wholesale, so clearing at the old
+        // two-miss threshold only bought a blank gap on every
+        // menu pan (user report, 2026-11-28 (Sat)). Six straight
+        // misses (about six seconds of scans) still bound how
+        // long a stale display can linger, and the 15-second
+        // TTL in the health tick remains the backstop.
+        guard readingMismatchCount >= 6 else { return }
+        readingMismatchCount = 0
+        clearReadingDisplay(reason: "screen_changed")
+    }
+
+    /// Drops the reading display (chips and panel) and logs
+    /// why. Shared by the revalidation path and the
+    /// Vision-stall path below.
+    private func clearReadingDisplay(reason: String) {
+        readingShownFingerprint = ""
+        autoReadShownFingerprint = ""
+        if readingPanelAutoShown {
+            readingPanel?.orderOut(nil)
+            readingPanelAutoShown = false
+            lastAutoReadFingerprint = ""
+        }
+        if readingOverlayShown {
+            readingOverlay?.orderOut(nil)
+            readingOverlayShown = false
+            autoReadOverlayShown = false
+        }
+        logger.record("reading_auto_cleared", fields: ["reason": reason])
+    }
+
+    /// Display-lifetime guarantee and scan-health escalation,
+    /// ticked every two seconds independently of the OCR layer.
+    /// A reading display whose revalidation has not run for
+    /// 15 seconds is stale by definition: the full-screen OCR
+    /// can wedge inside Vision while capture and subtitles keep
+    /// running (seen twice on 2026-11-28 (Sat)), and the chips
+    /// must not outlive their screen just because their janitor
+    /// died. If the wedge persists for 90 seconds, only a fresh
+    /// process cures it, so the app relaunches itself once —
+    /// never while a recording is unfinished, never in
+    /// collection mode (where the scans are intentionally
+    /// idle), and at most once per ten minutes.
+    private func healthTick() {
+        let now = Date()
+        noteScreenOCRGateAge()
+        // Independent video health check (fourth review 3R.2):
+        // a capture session that wedges silently — no runtime
+        // error, no disconnect, frames simply stop — is
+        // restarted by the source itself, on the same budget
+        // as the notification-driven recoveries.
+        (source as? CaptureSource)?.recoverIfFramesStalled()
+        // Subtitle OCR silence is a separate failure from a
+        // frame stall and from the screen-OCR stall below:
+        // the Vision call wedges inside recognize() and no
+        // subtitle is ever produced again while the picture
+        // keeps flowing (session A87FBAA1, 2026-11-28 (Sat)).
+        // The source abandons the wedged queue/engine itself.
+        (source as? CaptureSource)?.recoverIfSubtitleOCRStalled()
+        // While the subtitle OCR is stalled, the scans that
+        // revalidate the reading display cannot complete
+        // either (same Vision wedge), so a menu's chips would
+        // sit frozen over gameplay until the 15-second TTL.
+        // Drop them at detection instead (user report,
+        // 2026-11-28 (Sat) 16:38).
+        if let capture = source as? CaptureSource,
+           capture.isSubtitleOCRStalled,
+           readingOverlayShown || readingPanelAutoShown {
+            clearReadingDisplay(reason: "vision_stalled")
+        }
+        // If the subtitle OCR's own recoveries restore
+        // nothing — two queue/engine swaps with no completion
+        // in between — the wedge is not in the engine but in
+        // Vision's process-wide capacity queue (stack sample
+        // 2026-11-28 (Sat) 16:32: every wedged thread parked
+        // in VNControlledCapacityTasksQueue waiting for a
+        // slot that never frees), and only a fresh process
+        // clears it. Escalate to a self-relaunch on its own
+        // cooldown, under the same recording guard as the
+        // screen-OCR path below.
+        if let capture = source as? CaptureSource, !collectionMode,
+           capture.subtitleOCRWedgeSuspected {
+            if recordingMute || CaptureRecorder.hasAnyUnfinishedRecording {
+                if !visionRelaunchPending {
+                    visionRelaunchPending = true
+                    logger.record("vision_relaunch_pending", fields: [:])
+                    readingStatus?.stringValue =
+                        "読み取りが応答していません（録画終了後に復旧します）"
+                }
+            } else {
+                let lastVision = UserDefaults.standard.double(forKey: "lastVisionRelaunchAt")
+                if now.timeIntervalSince1970 - lastVision > 180 {
+                    visionRelaunchPending = false
+                    UserDefaults.standard.set(now.timeIntervalSince1970,
+                                              forKey: "lastVisionRelaunchAt")
+                    performSelfRelaunch(reason: "vision_wedged")
+                    return
+                }
+            }
+        }
+        if readingOverlayShown || readingPanelAutoShown,
+           let validated = lastReadingValidationAt,
+           now.timeIntervalSince(validated) > 15 {
+            logger.record("reading_ttl_cleared", fields: [:])
+            readingShownFingerprint = ""
+            autoReadShownFingerprint = ""
+            readingMismatchCount = 0
+            if readingPanelAutoShown {
+                readingPanel?.orderOut(nil)
+                readingPanelAutoShown = false
+                lastAutoReadFingerprint = ""
+            }
+            if readingOverlayShown {
+                readingOverlay?.orderOut(nil)
+                readingOverlayShown = false
+                autoReadOverlayShown = false
+            }
+            lastReadingValidationAt = nil
+        }
+        if instructionOverlayShown,
+           now.timeIntervalSince(lastScreenOCRSuccessAt) > 15 {
+            instructionOverlay?.orderOut(nil)
+            instructionOverlayShown = false
+            instructionRequestID += 1
+            instructionShownText = ""
+            instructionTranslatingText = ""
+            instructionCandidateText = ""
+            instructionMissCount = 0
+            logger.record("instruction_ttl_cleared", fields: [:])
+        }
+        // A pending recovery clears itself if the scan layer
+        // recovered on its own in the meantime.
+        if screenOCRRecoveryPending,
+           now.timeIntervalSince(lastScreenOCRSuccessAt) <= 90 {
+            screenOCRRecoveryPending = false
+        }
+        guard source is CaptureSource, !collectionMode,
+              now.timeIntervalSince(lastScreenOCRSuccessAt) > 90
+        else { return }
+        // While a recording (or the mute state) suppresses the
+        // relaunch, a REAL stall is remembered as pending
+        // (fourth review R4-01) and performed on the first tick
+        // after the suppression lifts. The stall flag means the
+        // gate is held by a hung dispatch; during a plain mute
+        // no dispatch runs, so nothing becomes pending.
+        if recordingMute || CaptureRecorder.hasAnyUnfinishedRecording {
+            if screenOCRStalled, !screenOCRRecoveryPending {
+                screenOCRRecoveryPending = true
+                logger.record("screen_ocr_recovery_pending", fields: [:])
+                readingStatus?.stringValue =
+                    "読み取りが応答していません（録画終了後に復旧します）"
+            }
+            return
+        }
+        let last = UserDefaults.standard.double(forKey: "lastSelfRelaunchAt")
+        guard now.timeIntervalSince1970 - last > 600 else { return }
+        screenOCRRecoveryPending = false
+        UserDefaults.standard.set(now.timeIntervalSince1970,
+                                  forKey: "lastSelfRelaunchAt")
+        performSelfRelaunch(reason: "screen_ocr_stalled")
+    }
+
+    /// The relaunch handover, shared by the screen-OCR stall
+    /// path above and the Vision-wedge path. Handover order
+    /// (fourth review 3R.2): the successor's executable is
+    /// confirmed BEFORE anything is torn down — the old
+    /// order stopped the input first and only then
+    /// discovered a nil executableURL, returning with the
+    /// input dead and no relaunch at all.
+    private func performSelfRelaunch(reason: String) {
+        guard let executable = Bundle.main.executableURL else {
+            logger.record("app_self_relaunch_failed",
+                          fields: ["reason": "no_executable"])
+            return
+        }
+        logger.record("app_self_relaunch", fields: ["reason": reason])
+        logger.flush()
+        // Hand over, don't share: the recording guard above
+        // already proves no save is in flight. The capture
+        // device is released and CONFIRMED stopped, then the
+        // translation server is stopped so its port is free,
+        // and only then does the successor start — the two
+        // processes never configure the same device or fight
+        // over the port. The chain runs on a background queue:
+        // the server stop can block for seconds and must not
+        // freeze the UI. If the successor fails to start, our
+        // own input is brought back instead of sitting stopped
+        // (the ten-minute cooldown above prevents a relaunch
+        // loop); the translation server then restarts itself
+        // through ensureServer's restart claim, because the
+        // handover stop is not terminal.
+        //
+        // The teardown here deliberately avoids two things
+        // that killed this process on 2026-11-28 (Sat),
+        // proven by the crash reports: stopInput() (its
+        // window closes start a full-screen exit transition
+        // whose AppKit completion messages a dying object —
+        // GTAOverlay-2026-11-28-162228.ips and two siblings,
+        // all on the main thread in _NSExitFullScreen-
+        // TransitionController) and NSApp.terminate (the
+        // same teardown family; four more reports fault in
+        // the timer callback's autorelease pool drain).
+        // Instead only the capture source stops — no windows,
+        // no timers — and once a live successor is confirmed
+        // this process leaves through exit(0), which runs no
+        // AppKit teardown at all. If the successor fails,
+        // startCapture performs the full stopInput itself
+        // and the app carries on in-process.
+        let capture = source as? CaptureSource
+        let translator = self.translator
+        DispatchQueue.global(qos: .utility).async {
+            capture?.stop()
+            if let capture {
+                let stopped = DispatchSemaphore(value: 0)
+                capture.whenStopped { stopped.signal() }
+                _ = stopped.wait(timeout: .now() + 5)
+            }
+            translator?.stopForHandover()
+            let process = Process()
+            process.executableURL = executable
+            process.arguments = ["--capture"]
+            guard (try? process.run()) != nil else {
+                DispatchQueue.main.async {
+                    self.logger.record("app_self_relaunch_failed", fields: [:])
+                    self.startCapture(matching: nil)
+                }
+                return
+            }
+            // A successful spawn proves the child exists, not
+            // that it survived startup: in the field
+            // (2026-11-28 (Sat) 16:22) the successor died in
+            // its first seconds and this process terminated
+            // anyway, leaving nothing running at all. Watch
+            // the child briefly; only a live successor earns
+            // our exit. If it is gone, stay alive and bring
+            // our own input back, like the spawn-failure path
+            // above (the ten-minute cooldown prevents a loop;
+            // the translation server restarts itself through
+            // ensureServer's claim, as there).
+            DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 3) {
+                if process.isRunning {
+                    // exit(0), not NSApp.terminate: see the
+                    // crash note above. The logger is flushed
+                    // first so the handover stays on record.
+                    self.logger.record("app_self_relaunch_exit", fields: [:])
+                    self.logger.flush()
+                    exit(0)
+                } else {
+                    DispatchQueue.main.async {
+                        self.logger.record("app_self_relaunch_failed",
+                                           fields: ["reason": "successor_died"])
+                        self.startCapture(matching: nil)
+                    }
+                }
+            }
+        }
+    }
+
+    /// An instruction is a sentence, not a HUD label: the weapon
+    /// wheel's "WEAPONS ITEMS" header and the money counter live in
+    /// the same top band and were translated on the first live run.
+    /// Require several words with real lowercase letters in them —
+    /// prompts are written in sentence case, labels are not.
+    private static func looksLikeInstruction(_ text: String) -> Bool {
+        let words = text.components(separatedBy: .whitespacesAndNewlines)
+            .filter { !$0.isEmpty }
+        guard words.count >= 4, text.count >= 15 else { return false }
+        let lowercaseWords = words.filter { word in
+            word.unicodeScalars.contains {
+                CharacterSet.lowercaseLetters.contains($0)
+            }
+        }
+        guard lowercaseWords.count >= 2 else { return false }
+        // A sentence prompt always has a word that STARTS
+        // lowercase ("to", "and", "the", ...). A map heading
+        // ("JASON & LUCIA MAP BRIEF PROGRESS") or a place name
+        // ("South Vice-Dale County") has every word starting
+        // uppercase — labels, not sentences — and passed the
+        // lowercase test only because Title Case words contain
+        // lowercase letters inside (live 2026-11-28 (Sat): the
+        // map heading was translated as an instruction chip).
+        guard words.contains(where: { word in
+            guard let first = word.unicodeScalars.first else { return false }
+            return CharacterSet.lowercaseLetters.contains(first)
+        }) else { return false }
+        // General-case guard: a candidate whose letters are mostly
+        // uppercase is a heading or signage, not a sentence, even
+        // when OCR noise mixes a few lowercase letters into it
+        // (live 2026-11-28 (Sat): "JASON & LUCIA MAP BRIEF
+        // PROGRESS grine Bay" — the place name OCR'd with a
+        // lowercase first letter slipped past the rule above).
+        let letters = text.unicodeScalars.filter { CharacterSet.letters.contains($0) }
+        if letters.count >= 10 {
+            let upper = letters.filter { CharacterSet.uppercaseLetters.contains($0) }.count
+            if Double(upper) / Double(letters.count) >= 0.6 { return false }
+        }
+        return true
+    }
+
+    /// Prompt matching tolerant of OCR jitter: word-level overlap,
+    /// because a two-line prompt has too few lines for the line-based
+    /// fingerprint used for whole screens.
+    private static func promptMatches(_ a: String, _ b: String) -> Bool {
+        guard !a.isEmpty, !b.isEmpty else { return false }
+        if a == b { return true }
+        let wa = Set(a.lowercased().components(separatedBy: .whitespacesAndNewlines).filter { !$0.isEmpty })
+        let wb = Set(b.lowercased().components(separatedBy: .whitespacesAndNewlines).filter { !$0.isEmpty })
+        guard !wa.isEmpty, !wb.isEmpty else { return false }
+        return Double(wa.intersection(wb).count) / Double(wa.union(wb).count) >= 0.6
+    }
+
+    /// One fingerprint unit: a text line with the quantized
+    /// center of the block it came from (fourth review 4R.1).
+    /// Text alone called the same words at a different place
+    /// the same screen content — a scrolled menu, a repeated
+    /// label in another column. Centers are quantized to a
+    /// twentieth of the frame so bounds jitter from OCR does
+    /// not churn the units.
+    private static func fingerprintUnits(text: String, bounds: CGRect) -> [String] {
+        let cx = Int((bounds.midX * 20).rounded())
+        let cy = Int((bounds.midY * 20).rounded())
+        return text.components(separatedBy: "\n").map { "\($0)@\(cx),\(cy)" }
+    }
+
+    private static func screenFingerprint(_ blocks: [ScreenOCR.Block]) -> String {
+        blocks.flatMap { fingerprintUnits(text: $0.text, bounds: $0.bounds) }
+            .joined(separator: "\n")
+    }
+
+    /// OCR jitter makes the same screen read slightly differently
+    /// between polls; two fingerprints count as the same screen
+    /// when most of the smaller line set is shared. This is the
+    /// overlap coefficient, not Jaccard: background text seen
+    /// through a translucent menu changes from scan to scan, so
+    /// Jaccard kept calling one static menu a different screen —
+    /// the auto reader retranslated and redisplayed it every few
+    /// seconds while revalidation kept clearing it in between
+    /// (the churn loop seen live on 2026-11-28 (Sat)). Tolerating
+    /// lines that arrive or leave on either side keeps a static
+    /// screen "the same" while a real menu change, which swaps
+    /// most of the item list, still reads as different.
+    private static func fingerprintMatches(_ a: String, _ b: String) -> Bool {
+        guard !a.isEmpty, !b.isEmpty else { return false }
+        if a == b { return true }
+        let sa = Set(a.components(separatedBy: "\n"))
+        let sb = Set(b.components(separatedBy: "\n"))
+        guard !sa.isEmpty, !sb.isEmpty else { return false }
+        let shared = sa.intersection(sb).count
+        return Double(shared) / Double(min(sa.count, sb.count)) >= 0.7
+    }
+
+    /// Display continuation is a different question from "is this
+    /// the same screen" (second review, P1-06): the shown lines
+    /// are the denominator, and the display survives while at
+    /// least half of them are still on screen. The overlap
+    /// coefficient above uses the smaller set, so a nearly empty
+    /// current scan that shares its few lines with the shown set
+    /// counted as a match; and at 0.7, a menu whose selection
+    /// highlight hides a row or two per scan failed the check
+    /// twice running and lost its translation while the user
+    /// was still in the menu (2026-11-28 (Sat)).
+    private static func fingerprintRetained(_ current: String, shown: String) -> Bool {
+        guard !current.isEmpty, !shown.isEmpty else { return false }
+        if current == shown { return true }
+        let currentLines = Set(current.components(separatedBy: "\n"))
+        let shownLines = Set(shown.components(separatedBy: "\n"))
+        guard !shownLines.isEmpty else { return false }
+        let shared = shownLines.intersection(currentLines).count
+        return Double(shared) / Double(shownLines.count) >= 0.5
+    }
+
+    /// One gated reading-path translation (fourth review
+    /// 4R.1): acquire the scheduler slot at the caller's
+    /// priority — reading waits at most thirty seconds —
+    /// translate, release. nil when the slot was not granted
+    /// in time or the translation itself failed; the reading
+    /// paths already treat nil as "no translation for this
+    /// unit". This replaces the waitForSubtitlePriority poll
+    /// (third review P1-05): instead of spinning until the
+    /// subtitle queue drains, requests now queue by priority
+    /// and a subtitle that arrives mid-read is next in line
+    /// the moment the current request returns.
+    private func gatedTranslate(_ text: String, maxTokens: Int,
+                                priority: TranslationScheduler.Priority) async -> String? {
+        guard await translationScheduler.acquire(priority: priority, timeout: 30) else {
+            return nil
+        }
+        defer { translationScheduler.release() }
+        return try? await translator.translate(text, maxTokens: maxTokens)
+    }
+
+    /// Translates one reading-mode block at the given scheduler
+    /// priority (fourth review 4R.1). Lines that exactly match a
+    /// fixed UI term never reach the translator; the remaining lines go
+    /// as one unit so the model keeps the block's context.
+    private func translateReadingBlock(_ text: String,
+                                       priority: TranslationScheduler.Priority) async -> String {
+        let lines = text.components(separatedBy: .newlines)
+        var fixed: [Int: String] = [:]
+        var rest: [String] = []
+        var restIndexOfLine: [Int: Int] = [:]
+        for (index, line) in lines.enumerated() {
+            let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
+            let key = trimmed.lowercased()
+            if let term = Self.readingTerms[key] {
+                fixed[index] = term
+            } else if Self.isTokenLine(trimmed) {
+                // A row of short all-caps labels (the wardrobe tab
+                // row: OUTFITS TOPS BOTTOMS ...) reaches OCR as one
+                // merged line; translated as a unit the model dropped
+                // the first label outright (live 2026-11-28 (Sat)).
+                // Resolve word by word so every label gets a slot.
+                var words: [String] = []
+                for word in trimmed.components(separatedBy: .whitespaces) where !word.isEmpty {
+                    if let term = Self.readingTerms[word.lowercased()] {
+                        words.append(term)
+                    } else if let value = await gatedTranslate(word, maxTokens: 128,
+                                                               priority: priority) {
+                        words.append(value)
+                    } else {
+                        words.append(word)
+                    }
+                }
+                fixed[index] = words.joined(separator: " ")
+            } else {
+                restIndexOfLine[index] = rest.count
+                rest.append(line)
+            }
+        }
+        var translatedRest: [String] = []
+        if !rest.isEmpty {
+            // The unit translation keeps the old gate's
+            // contract (fourth review 4R.1): if the slot is not
+            // granted within thirty seconds the read fails
+            // whole, rather than dribbling into the per-line
+            // fallback against a busy server.
+            guard await translationScheduler.acquire(priority: priority, timeout: 30) else {
+                return ""
+            }
+            let value = try? await translator.translate(rest.joined(separator: "\n"),
+                                                        maxTokens: 1024)
+            translationScheduler.release()
+            if let value {
+                translatedRest = value.components(separatedBy: .newlines)
+            }
+        }
+        // A cancelled read stops here instead of burning the
+        // per-line fallback on requests that can only fail
+        // (third review, cancellation propagation). The caller
+        // discards a cancelled read's results wholesale.
+        if Task.isCancelled { return "" }
+        if !rest.isEmpty, translatedRest.count != rest.count {
+            // The unit translation dropped or merged lines (the
+            // subtitle path guards this with coversAllLines; the
+            // reading path did not). Retranslate line by line so
+            // every source line gets its own translation.
+            var perLine: [String] = []
+            var complete = true
+            for line in rest {
+                if Task.isCancelled { complete = false; break }
+                if let value = await gatedTranslate(line, maxTokens: 256,
+                                                    priority: priority) {
+                    perLine.append(value)
+                } else {
+                    complete = false
+                    break
+                }
+            }
+            if complete { translatedRest = perLine }
+        }
+        var out: [String] = []
+        for index in lines.indices {
+            if let term = fixed[index] {
+                out.append(term)
+            } else if let restIndex = restIndexOfLine[index],
+                      restIndex < translatedRest.count {
+                out.append(translatedRest[restIndex])
+            }
+        }
+        if out.isEmpty { out = translatedRest }
+        return out.joined(separator: "\n")
+    }
+
+    /// True for a line made of two or more short all-caps words:
+    /// a tab row or category strip, not a sentence.
+    private static func isTokenLine(_ line: String) -> Bool {
+        let words = line.components(separatedBy: .whitespaces).filter { !$0.isEmpty }
+        guard words.count >= 2 else { return false }
+        let punctuation = CharacterSet(charactersIn: "-&'")
+        return words.allSatisfy { word in
+            word.count >= 2 && word == word.uppercased()
+                && word.unicodeScalars.allSatisfy {
+                    CharacterSet.uppercaseLetters.contains($0) || punctuation.contains($0)
+                }
+        }
+    }
+
+    // MARK: - Subtitle text tracking (for recording burn-in)
+
+    /// The text the overlay is showing right now, mirrored under
+    /// a lock because the recording path reads it from the
+    /// capture frame queue. The recorder burns exactly this text
+    /// into the frames it saves, so the file shows what the user
+    /// saw (user request, 2026-11-28 (Sat)).
+    private let subtitleTextLock = NSLock()
+    private var displayedSubtitleText = ""
+
+    private func noteSubtitleShown(_ text: String) {
+        subtitleTextLock.lock()
+        displayedSubtitleText = text
+        subtitleTextLock.unlock()
+    }
+
+    private func noteSubtitleCleared() {
+        subtitleTextLock.lock()
+        displayedSubtitleText = ""
+        subtitleTextLock.unlock()
+    }
+
+    private func subtitleTextForRecording() -> String {
+        guard subtitlesEnabled else { return "" }
+        subtitleTextLock.lock()
+        defer { subtitleTextLock.unlock() }
+        return displayedSubtitleText
+    }
+
+    // MARK: - Recording
+
+    /// The recording controls, hosted in the control window. They stay
+    /// disabled unless the live input is the capture device.
+    private func buildRecordControls() -> [NSView] {
+        let button = NSButton(title: "● 録画開始", target: self, action: #selector(toggleRecording))
+        button.bezelStyle = .rounded
+        recordButton = button
+
+        let popup = NSPopUpButton()
+        popup.addItems(withTitles: ["タイマーなし", "期間で停止", "時刻で停止"])
+        timerPopUp = popup
+
+        let duration = NSTextField(string: "30")
+        duration.placeholderString = "分"
+        duration.alignment = .right
+        duration.widthAnchor.constraint(equalToConstant: 52).isActive = true
+        durationField = duration
+
+        let end = NSTextField(string: Self.nextHourString())
+        end.placeholderString = "HH:mm"
+        end.widthAnchor.constraint(equalToConstant: 64).isActive = true
+        endTimeField = end
+
+        let timerRow = NSStackView(views: [NSTextField(labelWithString: "終了:"), popup,
+                                           NSTextField(labelWithString: "期間(分)"), duration,
+                                           NSTextField(labelWithString: "時刻"), end])
+        timerRow.orientation = .horizontal
+        timerRow.spacing = 6
+
+        let mute = NSButton(checkboxWithTitle: "録画中は字幕・翻訳を止める", target: self,
+                            action: #selector(toggleMuteWhileRecording))
+        mute.state = UserDefaults.standard.bool(forKey: "muteSubtitlesWhileRecording") ? .on : .off
+        muteRecordToggle = mute
+
+        let dest = NSTextField(labelWithString: "")
+        dest.textColor = .secondaryLabelColor
+        dest.font = .systemFont(ofSize: 11)
+        dest.lineBreakMode = .byTruncatingMiddle
+        dest.widthAnchor.constraint(lessThanOrEqualToConstant: 300).isActive = true
+        recordDestLabel = dest
+        let destButton = NSButton(title: "保存先を変更…", target: self,
+                                  action: #selector(chooseRecordDirectory))
+        destButton.bezelStyle = .rounded
+        let destRow = NSStackView(views: [NSTextField(labelWithString: "保存先:"), dest, destButton])
+        destRow.orientation = .horizontal
+        destRow.spacing = 6
+
+        let status = NSTextField(labelWithString: "未録画")
+        status.textColor = .secondaryLabelColor
+        recordStatus = status
+
+        updateRecordDestLabel()
+        return [button, timerRow, mute, destRow, status]
+    }
+
+    private func updateRecordDestLabel() {
+        recordDestLabel?.stringValue = CaptureSource.recordingDirectory.path
+            .replacingOccurrences(of: NSHomeDirectory(), with: "~")
+    }
+
+    @objc private func toggleMuteWhileRecording() {
+        UserDefaults.standard.set(muteRecordToggle?.state == .on,
+                                  forKey: "muteSubtitlesWhileRecording")
+    }
+
+    @objc private func chooseRecordDirectory() {
+        let panel = NSOpenPanel()
+        panel.message = "録画の保存先フォルダを選んでください"
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = false
+        panel.allowsMultipleSelection = false
+        panel.directoryURL = CaptureSource.recordingDirectory
+        if panel.runModal() == .OK, let url = panel.url {
+            UserDefaults.standard.set(url.path, forKey: "recordingDirectory")
+            updateRecordDestLabel()
+        }
+    }
+
+    /// Saves the frame currently on screen with the translation overlay
+    /// composited exactly as displayed, as a PNG. The overlay is a separate
+    /// window, so an ordinary window screenshot never contains it; this
+    /// renders the app's own frame and overlay into one image instead.
+    @objc private func saveSnapshot() {
+        guard let source, let frame = source.latestFrame, let overlay else {
+            snapshotStatus?.stringValue = "まだ映像が届いていません"
+            return
+        }
+        let size = overlay.frame.size
+        guard size.width > 0, size.height > 0 else { return }
+        let canvas = NSImage(size: size)
+        canvas.lockFocus()
+        if let context = NSGraphicsContext.current?.cgContext {
+            let videoRect = AVMakeRect(aspectRatio: CGSize(width: frame.width,
+                                                            height: frame.height),
+                                       insideRect: NSRect(origin: .zero, size: size))
+            context.draw(frame, in: videoRect)
+        }
+        overlay.snapshotImage()?.draw(in: NSRect(origin: .zero, size: size))
+        if readingOverlayShown {
+            readingOverlay?.snapshotImage()?.draw(in: NSRect(origin: .zero, size: size))
+        }
+        if instructionOverlayShown {
+            instructionOverlay?.snapshotImage()?.draw(in: NSRect(origin: .zero, size: size))
+        }
+        canvas.unlockFocus()
+        guard let tiff = canvas.tiffRepresentation,
+              let rep = NSBitmapImageRep(data: tiff),
+              let png = rep.representation(using: .png, properties: [:]) else {
+            snapshotStatus?.stringValue = "画像を作れませんでした"
+            return
+        }
+        let directory = URL(fileURLWithPath: NSHomeDirectory())
+            .appendingPathComponent("Library/Application Support/GTAOverlay/screenshots",
+                                    isDirectory: true)
+        try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let formatter = DateFormatter()
+        formatter.dateFormat = "yyyy-MM-dd-HHmmss-SSS"
+        let url = directory.appendingPathComponent(
+            "FreeCapture-Snapshot-\(formatter.string(from: Date())).png")
+        do {
+            try png.write(to: url)
+            logger.record("snapshot_saved", fields: ["file": url.lastPathComponent])
+            snapshotStatus?.stringValue = "保存しました: \(url.lastPathComponent)"
+        } catch {
+            snapshotStatus?.stringValue = "保存に失敗しました"
+        }
+    }
+
+    private static func nextHourString() -> String {
+        let next = Calendar.current.date(byAdding: .hour, value: 1, to: Date()) ?? Date()
+        let formatter = DateFormatter()
+        formatter.dateFormat = "HH:mm"
+        return formatter.string(from: next)
+    }
+
+    @objc private func toggleRecording() {
+        if let capture = source as? CaptureSource, capture.isRecording {
+            finishRecording()
+            return
+        }
+        var plannedEnd: Date?
+        switch timerPopUp?.indexOfSelectedItem ?? 0 {
+        case 1:
+            // Bad input used to fall back to a 30-minute default
+            // silently (review items 31/38): an empty field is the
+            // documented 30 minutes, but a non-number, a non-positive
+            // or a non-finite value now refuses to start and says
+            // why, instead of recording on a timer nobody asked for.
+            // Valid values are capped at 24 hours.
+            let raw = (durationField?.stringValue ?? "")
+                .trimmingCharacters(in: .whitespaces)
+            if raw.isEmpty {
+                plannedEnd = Date().addingTimeInterval(30 * 60)
+            } else if let minutes = Double(raw), minutes.isFinite,
+                      minutes > 0 {
+                plannedEnd = Date().addingTimeInterval(
+                    min(minutes, 24 * 60) * 60)
+            } else {
+                recordStatus?.stringValue =
+                    "録画時間の入力が正しくありません（半角の数字で分数を入力）"
+                NSSound.beep()
+                return
+            }
+        case 2:
+            // An unparseable end time used to start an open-ended
+            // recording with no timer at all (review item 31).
+            guard let end = Self.parseEndTime(endTimeField?.stringValue ?? "") else {
+                recordStatus?.stringValue =
+                    "終了時刻の入力が正しくありません（HH:mm）"
+                NSSound.beep()
+                return
+            }
+            plannedEnd = end
+        default: break
+        }
+        beginRecording(plannedEnd: plannedEnd)
+    }
+
+    private static func parseEndTime(_ text: String) -> Date? {
+        let parts = text.split(separator: ":")
+        guard parts.count == 2, let hour = Int(parts[0]), let minute = Int(parts[1]),
+              (0..<24).contains(hour), (0..<60).contains(minute) else { return nil }
+        let calendar = Calendar.current
+        var components = calendar.dateComponents([.year, .month, .day], from: Date())
+        components.hour = hour
+        components.minute = minute
+        components.second = 0
+        guard var date = calendar.date(from: components) else { return nil }
+        if date <= Date() { date = calendar.date(byAdding: .day, value: 1, to: date) ?? date }
+        return date
+    }
+
+    private func beginRecording(plannedEnd: Date?) {
+        guard let capture = source as? CaptureSource else { return }
+        if capture.isRecordingFinishing {
+            // The recorder refuses a new start while a save is
+            // in flight anyway; say so plainly instead of
+            // surfacing its error as an alert (third review
+            // NEW-05).
+            recordStatus?.stringValue = "前の録画を保存中です。終わってから開始してください"
+            NSSound.beep()
+            return
+        }
+        do {
+            let url = try capture.startRecording()
+            currentRecordingID = capture.activeRecordingID
+            recordingMute = UserDefaults.standard.bool(forKey: "muteSubtitlesWhileRecording")
+            if recordingMute {
+                overlay?.clear()
+                noteSubtitleCleared()
+            }
+            recordingStartedAt = Date()
+            recordingPlannedEnd = plannedEnd
+            recordingFailureReason = nil
+            logger.record("recording_started",
+                          fields: ["file": url.lastPathComponent,
+                                   "planned_end": plannedEnd?.ISO8601Format() ?? "",
+                                   "subtitles_on": subtitlesEnabled && !recordingMute])
+            startRecordTimer()
+            updateRecordUI()
+        } catch {
+            logger.record("recording_error", fields: ["reason": error.localizedDescription])
+            let alert = NSAlert()
+            alert.messageText = "録画を開始できません"
+            alert.informativeText = error.localizedDescription
+            alert.runModal()
+        }
+    }
+
+    private func finishRecording() {
+        guard let capture = source as? CaptureSource,
+              capture.hasUnfinishedRecording else { return }
+        recordTimer?.invalidate()
+        recordTimer = nil
+        capture.stopRecording { [weak self] outcome in
+            guard let self else { return }
+            // Success and failure alike arrive carrying the
+            // recording's ID, and applying the outcome settles
+            // it and routes detached outcomes to the log only —
+            // no ID-less shim is needed here anymore (fourth
+            // review P0).
+            self.applyRecordingOutcome(outcome)
+        }
+        // Show the saving state for the finish window instead
+        // of leaving the stop button up (third review NEW-05).
+        updateRecordUI()
+    }
+
+    /// Applies a finished recording's outcome to the log and the
+    /// UI. Reached from finishRecording (user stop, timer, quit)
+    /// and from the source's internal stop funnel (device
+    /// disconnect, input teardown), so every stop path lands in
+    /// exactly one place (review P0-02).
+    ///
+    /// The outcome carries the recording's ID on the failure
+    /// path too (fourth review P0): the ID prelude below —
+    /// settle once, detached outcomes log only — now guards
+    /// failures exactly like successes. A failure used to
+    /// arrive as a nil result with no ID, and the
+    /// state-resetting body below ran unconditionally, killing
+    /// a newer recording's stop timer when a detached
+    /// recording's save failed late.
+    private func applyRecordingOutcome(_ outcome: CaptureRecorder.Outcome) {
+        let result: CaptureRecorder.Result?
+        let outcomeReason: String?
+        switch outcome {
+        case .saved(let saved):
+            result = saved
+            outcomeReason = nil
+        case .failed(_, let reason):
+            result = nil
+            outcomeReason = reason
+        }
+        let id = outcome.id
+        // One recording, one applied outcome (third review
+        // P0-02): coalesced stops can deliver the same outcome
+        // twice, and a detached recording's late outcome must
+        // never touch the live recording's timer or state.
+        if settledRecordingIDs.contains(id) { return }
+        markRecordingSettled(id)
+        if let result {
+            verifySavedRecording(result)
+        }
+        if let current = currentRecordingID, current != id {
+            if let result {
+                logger.record("recording_stopped",
+                              fields: ["file": result.url.lastPathComponent,
+                                       "video_frames": result.videoFrames,
+                                       "audio_samples": result.audioSamples,
+                                       "duration_seconds": result.durationSeconds,
+                                       "detached": true])
+                recordStatus?.stringValue =
+                    "前の録画を保存しました: \(result.url.lastPathComponent)"
+            } else {
+                logger.record("recording_failed",
+                              fields: ["reason": outcomeReason ?? "writer did not complete",
+                                       "detached": true])
+            }
+            updateRecordUI()
+            return
+        }
+        currentRecordingID = nil
+        recordTimer?.invalidate()
+        recordTimer = nil
+        recordingMute = false
+            self.recordingStartedAt = nil
+            self.recordingPlannedEnd = nil
+            if let reason = self.recordingFailureReason ?? outcomeReason {
+                self.recordingFailureReason = nil
+                self.logger.record("recording_failed", fields: ["reason": reason])
+                self.recordStatus?.stringValue = "録画エラーで停止しました: \(reason)"
+            } else if let result {
+                self.logger.record("recording_stopped",
+                                   fields: ["file": result.url.lastPathComponent,
+                                            "video_frames": result.videoFrames,
+                                            "dropped_video_frames": result.droppedVideoFrames,
+                                            "audio_samples": result.audioSamples,
+                                            "dropped_audio_samples": result.droppedAudioSamples,
+                                            "audio_duration_seconds": result.audioDurationSeconds,
+                                            "audio_span_seconds": result.audioSpanSeconds,
+                                            "duration_seconds": result.durationSeconds,
+                                            "audio_ok": result.audioSamples > 0])
+                // Audio that ends well before the picture means the
+                // track has a hole in it, even when some samples
+                // arrived (review item 10). A hole in the middle is
+                // invisible to that totals check, so the timeline
+                // span the audio covers is compared against its own
+                // length too (second review P1-10): a span longer
+                // than the content by over a second means samples
+                // are missing somewhere inside.
+                let audioGap = result.durationSeconds > 5
+                    && result.audioDurationSeconds
+                        < result.durationSeconds * 0.95
+                let spanGap = result.durationSeconds > 5
+                    && result.audioSpanSeconds - result.audioDurationSeconds > 1.0
+                if audioGap || spanGap {
+                    self.logger.record("recording_audio_gap",
+                                       fields: ["file": result.url.lastPathComponent,
+                                                "audio_duration_seconds": result.audioDurationSeconds,
+                                                "audio_span_seconds": result.audioSpanSeconds,
+                                                "duration_seconds": result.durationSeconds,
+                                                "dropped_audio_samples": result.droppedAudioSamples])
+                }
+                self.recordStatus?.stringValue =
+                    result.audioSamples == 0 ?
+                        "警告: 音声のない録画です: \(result.url.lastPathComponent)" :
+                    (audioGap || spanGap ?
+                        "保存しました（音声に欠けがあります）: \(result.url.lastPathComponent)" :
+                        "保存しました: \(result.url.lastPathComponent)")
+            } else {
+                self.logger.record("recording_failed",
+                                   fields: ["reason": "writer did not complete"])
+                self.recordStatus?.stringValue = "録画の保存に失敗しました"
+            }
+            self.updateRecordUI()
+    }
+
+    private func startRecordTimer() {
+        recordTimer?.invalidate()
+        recordTimer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
+            self?.recordTick()
+        }
+    }
+
+    private func recordTick() {
+        if let seconds = pendingTestSeconds, let capture = source as? CaptureSource,
+           !capture.isRecording, capture.audioFlowing {
+            pendingTestSeconds = nil
+            beginRecording(plannedEnd: Date().addingTimeInterval(seconds))
+            return
+        }
+        guard let capture = source as? CaptureSource, capture.isRecording else { return }
+        if let end = recordingPlannedEnd, Date() >= end {
+            finishRecording()
+            return
+        }
+        updateRecordUI()
+    }
+
+    /// Verifies a saved recording from the file itself, off
+    /// the critical path (fourth review 4R.1): the writer's
+    /// word that it saved is not proof the MP4 is whole, so
+    /// the asset's track makeup and both tracks' durations
+    /// are read back and recorded. A verification failure is
+    /// recorded as such — it never rewrites the save's own
+    /// report, which the user may already have seen.
+    private func verifySavedRecording(_ result: CaptureRecorder.Result) {
+        let logger = self.logger
+        Task.detached {
+            do {
+                let asset = AVURLAsset(url: result.url)
+                let tracks = try await asset.load(.tracks)
+                var videoSeconds: Double? = nil
+                var audioSeconds: Double? = nil
+                for track in tracks {
+                    let seconds = try await track.load(.timeRange).duration.seconds
+                    switch track.mediaType {
+                    case .video: videoSeconds = seconds
+                    case .audio: audioSeconds = seconds
+                    default: break
+                    }
+                }
+                var fields: [String: Any] = ["id": result.id.uuidString,
+                                             "has_video": videoSeconds != nil,
+                                             "has_audio": audioSeconds != nil]
+                if let videoSeconds { fields["video_seconds"] = videoSeconds }
+                if let audioSeconds { fields["audio_seconds"] = audioSeconds }
+                logger?.record("recording_verified", fields: fields)
+            } catch {
+                logger?.record("recording_verify_failed",
+                               fields: ["id": result.id.uuidString,
+                                        "reason": error.localizedDescription])
+            }
+        }
+    }
+
+    private func updateRecordUI() {
+        guard let capture = source as? CaptureSource else { return }
+        if capture.isRecording {
+            recordButton?.title = "■ 録画を停止"
+            recordButton?.isEnabled = true
+            let elapsed = recordingStartedAt.map { Date().timeIntervalSince($0) } ?? 0
+            var text = "録画中 \(Self.formatDuration(elapsed))"
+            if let end = recordingPlannedEnd {
+                let formatter = DateFormatter()
+                formatter.dateFormat = "HH:mm"
+                text += "（終了予定 \(formatter.string(from: end))／残り \(Self.formatDuration(max(0, end.timeIntervalSinceNow)))）"
+            }
+            recordStatus?.stringValue = text
+        } else if capture.isRecordingFinishing {
+            // Saving state (third review NEW-05): the button
+            // must not offer a new recording the recorder would
+            // refuse, and the status must not fall back to
+            // "not recording" while the file is still at stake.
+            recordButton?.title = "保存中…"
+            recordButton?.isEnabled = false
+            recordStatus?.stringValue = "録画を保存しています…"
+        } else {
+            recordButton?.title = "● 録画開始"
+            recordButton?.isEnabled = true
+            if recordingStartedAt == nil,
+               recordStatus?.stringValue.hasPrefix("録画中") == true {
+                recordStatus?.stringValue = "未録画"
+            }
+        }
+    }
+
+    private static func formatDuration(_ seconds: TimeInterval) -> String {
+        let total = Int(seconds.rounded())
+        return String(format: "%02d:%02d:%02d", total / 3600, (total % 3600) / 60, total % 60)
+    }
 
     private func alignOverlay() {
         guard let preview, let overlay, !preview.isMiniaturized else { return }
-        overlay.setFrame(preview.contentRect(forFrameRect: preview.frame), display: true)
+        let contentRect = preview.contentRect(forFrameRect: preview.frame)
+        if let readingOverlay, readingOverlayShown {
+            readingOverlay.setFrame(contentRect, display: true)
+            readingOverlay.orderFrontRegardless()
+        }
+        if let instructionOverlay, instructionOverlayShown {
+            instructionOverlay.setFrame(contentRect, display: true)
+            instructionOverlay.orderFrontRegardless()
+        }
+        overlay.setFrame(contentRect, display: true)
         overlay.orderFrontRegardless()
     }
 }
