@@ -822,6 +822,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
                                              frameAgeMilliseconds: result.frameAgeMilliseconds)
                     self.detectedLines += job.lineCount
                     self.noteSubtitleLines(keptLines)
+                    // Dialogue started over an auto-read display of
+                    // scene text: the display is cleared (menus excepted).
+                    if self.autoReadOverlayShown, !self.menuScreenActive {
+                        self.clearReadingDisplay(reason: "dialogue_started")
+                    }
                     self.enqueueTranslationJob(job, atFront: false)
                     self.logger.record("detected", id: job.id, seconds: seconds,
                                        fields: ["text": text, "lines": job.lineCount,
@@ -2005,7 +2010,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
               !readingBusy, !autoReadBusy, !screenOCRInFlight,
               !translating, pending.isEmpty,
               (detector.current.isEmpty || menuScreenActive),
-              Date().timeIntervalSince(lastDetectionAt) > 4,
+              // Not during dialogue (23:10-23:19: scene text in a
+              // shop scene was auto-read in the gaps between lines and
+              // redrawn 84 times over 9 minutes). The phone and other
+              // menus count as menus and stay readable.
+              menuScreenActive || Date().timeIntervalSince(lastDetectionAt) > 10,
               // 2.5s, was 5: with the 2s timer the old value
               // put a fresh menu's translation up to ~6s out
               // ("display is slow", user report 2026-11-28
@@ -3077,9 +3086,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
                         words.append(term)
                     } else if let value = await gatedTranslate(word, maxTokens: 128,
                                                                priority: priority) {
-                        words.append(Self.tidyLabelTranslation(
+                        // A word that came back as nothing but a curse
+                        // ("SURDAS" -> 「クソッ」, note 2317) stays as
+                        // the source word.
+                        let tidy = Self.tidyLabelTranslation(
                             source: word,
-                            translation: Self.scrubEmbeddedProfanity(source: word, translation: value)))
+                            translation: Self.scrubEmbeddedProfanity(source: word, translation: value))
+                        words.append(Self.isSpuriousProfanity(source: word, translation: tidy) ? word : tidy)
                     } else {
                         words.append(word)
                     }
@@ -3207,6 +3220,34 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
            first.count <= 2, first.allSatisfy({ "Il|1".contains($0) }),
            lookupReadingTerm(tokens.dropFirst().joined(separator: " ")) != nil {
             tokens.removeFirst()
+        }
+        // Non-ASCII letters stuck to the end of a number are OCR
+        // residue ("305-555-0156îŚ", note 2317).
+        tokens = tokens.map { token in
+            guard token.contains(where: { $0.isNumber }) else { return token }
+            var t = token
+            while let last = t.last, last.isLetter, !last.isASCII { t.removeLast() }
+            return t
+        }
+        // Several icon-labelled menu entries read as one line
+        // ("#I Map m Game" -> 「俺はゲームのマップを……」, note 2317):
+        // garbled icon tokens between short Title-Case names split the
+        // line into separate labels.
+        if tokens.count >= 4, tokens.count <= 8,
+           tokens.filter({ isIconGarbage($0) && !iconPrefixKeep.contains($0.lowercased()) }).count >= 2 {
+            var labels: [String] = []
+            var current: [String] = []
+            for token in tokens {
+                if isIconGarbage(token), !iconPrefixKeep.contains(token.lowercased()) {
+                    if !current.isEmpty { labels.append(current.joined(separator: " ")); current = [] }
+                } else {
+                    current.append(token)
+                }
+            }
+            if !current.isEmpty { labels.append(current.joined(separator: " ")) }
+            if labels.count >= 2, labels.allSatisfy({ isStandaloneLabel($0) && $0.contains(where: { $0.isLowercase }) }) {
+                return labels.joined(separator: " / ")
+            }
         }
         // A lone letter after a sentence of four or more words is an
         // OCR scrap ("…can be sold at pawn shops g", note 2259).

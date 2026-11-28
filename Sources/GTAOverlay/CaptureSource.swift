@@ -1088,7 +1088,10 @@ final class CaptureSource: NSObject, InputSource, AVCaptureVideoDataOutputSample
         // every frame in moving scenes.
         let frameTextiness = Self.textiness(pixelBuffer)
         if interval > 0.25, capturedAt - lastSampleAt < interval {
-            guard frameTextiness >= 10 || frameTextiness - lastOCRTextiness >= 8 else { return }
+            // Recalibrated on dialogue (5 sessions, 23:2x): speaker-line
+            // frames scored 21-343 (none below 20), empty frames above
+            // 20 only 10.3 % of the time (33 % at the old 10).
+            guard frameTextiness >= 20 || frameTextiness - lastOCRTextiness >= 15 else { return }
             if capturedAt - lastWakeLoggedAt > 5 {
                 lastWakeLoggedAt = capturedAt
                 onDiagnostic?("subtitle_ocr_wake", ["quiet_s": quietFor])

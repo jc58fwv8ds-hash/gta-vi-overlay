@@ -190,6 +190,12 @@ final class SubtitleOCR {
                                   y: region.minY + box.minY * region.height,
                                   width: box.width * region.width,
                                   height: box.height * region.height)
+            // C7 (2026-11-28, from logged line geometry): subtitle lines
+            // are centred — 254 speaker lines strayed at most 0.008 from
+            // the frame's centre — while every line more than 0.03 off
+            // was screen text (MODS, RANGE, the map label "Key Lento",
+            // signs, name plates, the weapon-menu warning).
+            guard abs(frameBox.midX - 0.5) <= 0.025 else { return nil }
             return (text, candidate.confidence, topY, frameBox)
         }.sorted { $0.2 > $1.2 }
     }

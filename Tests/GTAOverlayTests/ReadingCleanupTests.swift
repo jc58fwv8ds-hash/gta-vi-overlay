@@ -120,4 +120,12 @@ final class ReadingCleanupTests: XCTestCase {
         let b = AppDelegate.readingTextSet([ScreenOCR.Block(text: "RESUME\nSETTINGS\n$2,000", bounds: .zero)])
         XCTAssertEqual(AppDelegate.overlap(a, b), 1.0)
     }
+
+    /// Note 2317.
+    func testNote2317() {
+        XCTAssertEqual(AppDelegate.cleanReadingLine("TEL: 305-555-0156îŚ"), "TEL: 305-555-0156")
+        XCTAssertEqual(AppDelegate.cleanReadingLine("#I Map m Game"), "Map / Game")
+        XCTAssertEqual(AppDelegate.cleanReadingLine("Café Olé"), "Café Olé")
+        XCTAssertTrue(AppDelegate.isSpuriousProfanity(source: "SURDAS", translation: "クソッ"))
+    }
 }
