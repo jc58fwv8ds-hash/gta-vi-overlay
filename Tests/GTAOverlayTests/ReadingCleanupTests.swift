@@ -106,4 +106,18 @@ final class ReadingCleanupTests: XCTestCase {
         XCTAssertTrue(AppDelegate.isPriceToken("$1,153"))
         XCTAssertFalse(AppDelegate.isPriceToken("L3"))
     }
+
+    /// Note 2259.
+    func testNote2259() {
+        XCTAssertEqual(AppDelegate.scrubEmbeddedProfanity(source: "SOULEY KANTÉ", translation: "ソウルイー クソッ！"), "ソウルイー")
+        XCTAssertEqual(AppDelegate.scrubEmbeddedProfanity(source: "Shit, man", translation: "クソッ、おい"), "クソッ、おい")
+        XCTAssertEqual(AppDelegate.tidyLabelTranslation(source: "VEHICLE", translation: "車！"), "車")
+        XCTAssertEqual(AppDelegate.tidyLabelTranslation(source: "MILITARY PISTOL", translation: "ミリタリー ピストル！"), "ミリタリー ピストル")
+        XCTAssertEqual(AppDelegate.tidyLabelTranslation(source: "Get down!", translation: "伏せろ！"), "伏せろ！")
+        XCTAssertEqual(AppDelegate.cleanReadingLine("Collectible cards can be sold at pawn shops g"),
+                       "Collectible cards can be sold at pawn shops")
+        let a = AppDelegate.readingTextSet([ScreenOCR.Block(text: "RESUME\nSETTINGS\n$1,153", bounds: .zero)])
+        let b = AppDelegate.readingTextSet([ScreenOCR.Block(text: "RESUME\nSETTINGS\n$2,000", bounds: .zero)])
+        XCTAssertEqual(AppDelegate.overlap(a, b), 1.0)
+    }
 }

@@ -181,6 +181,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private var lastDisplayAt = Date.distantPast
     private var captureAlertShown = false
     private var autoReadEmptyStreak = 0
+    private var autoReadShownTexts: Set<String> = []
+    private var pendingAutoReadTexts: Set<String> = []
+
+    /// The readable words of a scan, for comparing screens by content:
+    /// lowercased lines of three or more characters that are not just
+    /// amounts.
+    static func readingTextSet(_ blocks: [ScreenOCR.Block]) -> Set<String> {
+        Set(blocks.flatMap { $0.text.components(separatedBy: "\n") }
+            .map { $0.lowercased().trimmingCharacters(in: .whitespaces) }
+            .filter { $0.count >= 3 && !$0.split(separator: " ").allSatisfy { isPriceToken(String($0)) } })
+    }
+
+    static func overlap(_ a: Set<String>, _ b: Set<String>) -> Double {
+        guard !a.isEmpty, !b.isEmpty else { return 0 }
+        return Double(a.intersection(b).count) / Double(min(a.count, b.count))
+    }
     /// Windows closed mid-transition, held for a while (see stopInput).
     private var retiredWindows: [NSWindow] = []
     private func retainRetiredWindow(_ window: NSWindow) {
@@ -2039,8 +2055,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
                 self.noteScreenScanForMenu(blocks)
                 self.logger.record("reading_auto_check",
                                    fields: ["blocks": blocks.count, "chars": totalChars])
+                // Same screen by its words (note 2259): the fingerprint
+                // includes block positions, and a pause menu whose
+                // selection or numbers shift slightly read as a new
+                // screen every 4 s and was retranslated and redrawn
+                // 30+ times. If the readable texts overlap what is on
+                // display by 85 % or more, only the timestamps move.
+                let texts = Self.readingTextSet(blocks)
+                if self.autoReadOverlayShown || self.readingPanelAutoShown,
+                   Self.overlap(texts, self.autoReadShownTexts) >= 0.85 {
+                    self.lastAutoReadFingerprint = fingerprint
+                    self.lastReadingValidationAt = Date()
+                    self.autoReadBusy = false
+                    self.autoReadBusySince = nil
+                    return
+                }
                 if blocks.count >= 1, totalChars >= 30,
                    !Self.fingerprintMatches(fingerprint, self.lastAutoReadFingerprint) {
+                    self.pendingAutoReadTexts = texts
                     self.lastAutoReadFingerprint = fingerprint
                     let autoGeneration = self.autoReadGeneration
                     // The busy watchdog measures the TRANSLATION
@@ -2128,6 +2160,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
                                                fields: ["blocks": results.count, "manual": false])
                             self.readingStatus?.stringValue =
                                 "メニュー画面を自動で訳しました（\(results.count)件）"
+                            self.autoReadShownTexts = self.pendingAutoReadTexts
                             self.logger.record("reading_auto_displayed",
                                                fields: ["blocks": results.count])
                         }
@@ -3044,7 +3077,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
                         words.append(term)
                     } else if let value = await gatedTranslate(word, maxTokens: 128,
                                                                priority: priority) {
-                        words.append(value)
+                        words.append(Self.tidyLabelTranslation(
+                            source: word,
+                            translation: Self.scrubEmbeddedProfanity(source: word, translation: value)))
                     } else {
                         words.append(word)
                     }
@@ -3118,8 +3153,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             } else if let restIndex = restIndexOfLine[index],
                       restIndex < translatedRest.count {
                 let source = rest[restIndex]
-                let translation = translatedRest[restIndex]
-                if Self.isSpuriousProfanity(source: source, translation: translation) {
+                let translation = Self.tidyLabelTranslation(
+                    source: source,
+                    translation: Self.scrubEmbeddedProfanity(source: source,
+                                                             translation: translatedRest[restIndex]))
+                if Self.isSpuriousProfanity(source: source, translation: translation)
+                    || translation.trimmingCharacters(in: .whitespaces).isEmpty {
                     logger.record("reading_profanity_suppressed",
                                   fields: ["source": source, "translation": translation])
                     out.append(source)
@@ -3168,6 +3207,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
            first.count <= 2, first.allSatisfy({ "Il|1".contains($0) }),
            lookupReadingTerm(tokens.dropFirst().joined(separator: " ")) != nil {
             tokens.removeFirst()
+        }
+        // A lone letter after a sentence of four or more words is an
+        // OCR scrap ("…can be sold at pawn shops g", note 2259).
+        if tokens.count >= 5, let last = tokens.last, last.count == 1,
+           last.allSatisfy({ $0.isLetter }), !["a", "i", "A", "I"].contains(last) {
+            tokens.removeLast()
         }
         // A price with a scrap after it ("$1,153 b") keeps the price.
         if tokens.count >= 2, let last = tokens.last, (1...2).contains(last.count),
@@ -3274,6 +3319,40 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         return !letters.isEmpty && letters.allSatisfy { $0.isLowercase }
     }
 
+    private static let profanityWords = ["クソくらえ", "クソったれ", "クソが", "クソッ", "クソ",
+                                         "くそっ", "くそ", "ちくしょう", "畜生", "ファック"]
+
+    /// Note 2259: a curse inside the translation of a short source that
+    /// has none ("SOULEY KANTÉ" -> 「ソウルイー クソッ！」) is removed
+    /// with the punctuation attached to it; the whole-curse case is left
+    /// to isSpuriousProfanity.
+    static func scrubEmbeddedProfanity(source: String, translation: String) -> String {
+        guard source.split(separator: " ").count <= 4 else { return translation }
+        let lower = source.lowercased()
+        if ["fuck", "shit", "damn", "crap", "hell", "bitch", "ass"].contains(where: { lower.contains($0) }) {
+            return translation
+        }
+        var out = translation
+        for word in profanityWords {
+            out = out.replacingOccurrences(of: word + "！", with: "")
+                .replacingOccurrences(of: word + "!", with: "")
+                .replacingOccurrences(of: word + "。", with: "")
+                .replacingOccurrences(of: word, with: "")
+        }
+        let cleaned = out.trimmingCharacters(in: CharacterSet(charactersIn: " 　、"))
+        return cleaned.isEmpty ? translation : cleaned
+    }
+
+    /// Note 2259: a label ("VEHICLE", "MILITARY PISTOL") came back with
+    /// an exclamation mark the source never had (「車！」). For sources of
+    /// up to four words without "!" the trailing marks are dropped.
+    static func tidyLabelTranslation(source: String, translation: String) -> String {
+        guard !source.contains("!"), source.split(separator: " ").count <= 4 else { return translation }
+        var out = translation
+        while let last = out.last, "！!".contains(last) { out.removeLast() }
+        return out
+    }
+
     /// A short source with no profanity in it whose translation is
     /// nothing but a curse: OCR scraps ("THIEVES", "CHUCKO", "gurt",
     /// "StOLLO") came back as 「クソッ！」 (supervision 2026-11-28 (Sat)
@@ -3336,7 +3415,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         let trimmedKey = tokens.joined(separator: " ")
             .trimmingCharacters(in: CharacterSet.punctuationCharacters)
         guard trimmedKey != key else { return nil }
-        return readingTerms[trimmedKey]
+        if let term = readingTerms[trimmedKey] { return term }
+        // A trailing one-letter scrap is a misread button glyph
+        // ("ADD MARKER C" came back empty once, note 2259).
+        let parts = trimmedKey.split(separator: " ")
+        if parts.count >= 2, let last = parts.last, last.count == 1 {
+            return readingTerms[parts.dropLast().joined(separator: " ")]
+        }
+        return nil
     }
 
     /// True for a line made of two or more short all-caps words:
