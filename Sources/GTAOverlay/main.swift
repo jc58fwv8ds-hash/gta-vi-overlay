@@ -421,6 +421,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         let model = URL(fileURLWithPath: NSHomeDirectory())
             .appendingPathComponent("Models/plamo-3-translate-0.8b-gguf/plamo-3-translate-0.8b-Q4_K_M.gguf")
         translator = PlamoTranslator(modelURL: model)
+        ScreenOCRService.shared.onDiagnostic = { [weak self] name, fields in
+            self?.logger.record(name, fields: fields)
+        }
         translator.onDiscardedLine = { [weak self] line in
             self?.logger.record("translation_line_discarded", fields: ["text": line])
         }
@@ -1783,7 +1786,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             let blocks: [ScreenOCR.Block]
             do {
                 blocks = ScreenOCR.mergeSentenceBlocks(
-                    try ScreenOCR().recognizeBlocks(frame))
+                    try ScreenOCRService.shared.recognizeBlocks(frame))
             } catch {
                 DispatchQueue.main.async {
                     guard self.releaseScreenOCRGate(dispatchID: dispatchID) else { return }
@@ -1892,7 +1895,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             let blocks: [ScreenOCR.Block]
             do {
                 blocks = ScreenOCR.mergeSentenceBlocks(
-                    try ScreenOCR().recognizeBlocks(frame))
+                    try ScreenOCRService.shared.recognizeBlocks(frame))
             } catch {
                 DispatchQueue.main.async {
                     guard self.releaseScreenOCRGate(dispatchID: dispatchID) else { return }
@@ -2086,7 +2089,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             let blocks: [ScreenOCR.Block]
             do {
                 blocks = ScreenOCR.mergeSentenceBlocks(
-                    try ScreenOCR().recognizeBlocks(frame))
+                    try ScreenOCRService.shared.recognizeBlocks(frame))
             } catch {
                 DispatchQueue.main.async {
                     guard self.releaseScreenOCRGate(dispatchID: dispatchID) else { return }

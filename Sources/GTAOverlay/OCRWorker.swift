@@ -239,6 +239,13 @@ final class OCRWorkerClient {
         return replacementTimes.count >= Self.budgetCount
     }
     private func noteReplacementLocked(_ reason: String) {
+        var reason = reason
+        // A worker that was not killed by us: say how it ended
+        // (20:48:28 a worker was simply gone and nothing recorded why).
+        if let process, !process.isRunning {
+            let how = process.terminationReason == .uncaughtSignal ? "signal" : "exit"
+            reason += "(\(how) \(process.terminationStatus))"
+        }
         restarts += 1
         replacementTimes.append(CFAbsoluteTimeGetCurrent())
         onRestart?(kind, reason)
@@ -499,4 +506,94 @@ func runOCRWorkerBench(videoPath: String, frameCount: Int) -> Never {
     subtitleWorker.terminate()
     screenWorker.terminate()
     exit(0)
+}
+
+
+/// Phase 5W-4: the full-screen OCR (reading mode, prompt scan,
+/// revalidation) in its own worker process, separate from the
+/// subtitle worker, so a wedge on this side — the 16:32 sample showed
+/// the prompt scan holding Vision's capacity slot — cannot stall the
+/// subtitles. Used while the `ocrScreenWorker` default is on (it
+/// follows `ocrWorker` when unset). A request past its 8 s deadline
+/// kills and replaces the worker and fails like any other OCR error;
+/// with the replacement budget spent the in-process path is used.
+final class ScreenOCRService {
+    static let shared = ScreenOCRService()
+    static let deadline: TimeInterval = 8
+    var onDiagnostic: ((String, [String: Any]) -> Void)?
+    private let lock = NSLock()
+    private var client: OCRWorkerClient?
+    private var unavailableLogged = false
+
+    private var enabled: Bool {
+        let defaults = UserDefaults.standard
+        if defaults.object(forKey: "ocrScreenWorker") != nil {
+            return defaults.bool(forKey: "ocrScreenWorker")
+        }
+        return defaults.bool(forKey: "ocrWorker")
+    }
+
+    private func workerClient() -> OCRWorkerClient? {
+        guard enabled, let executable = Bundle.main.executableURL else { return nil }
+        lock.lock()
+        if client == nil {
+            let created = OCRWorkerClient(kind: "screen", executableURL: executable)
+            created.onRestart = { [weak self, weak created] kind, reason in
+                self?.onDiagnostic?("ocr_worker_restarted",
+                                    ["kind": kind, "reason": reason,
+                                     "restarts": created?.restarts ?? -1])
+            }
+            client = created
+            onDiagnostic?("ocr_worker_enabled", ["kind": "screen"])
+        }
+        let current = client
+        lock.unlock()
+        guard let current else { return nil }
+        if current.budgetExhausted {
+            lock.lock()
+            let first = !unavailableLogged
+            unavailableLogged = true
+            lock.unlock()
+            if first {
+                onDiagnostic?("ocr_worker_unavailable",
+                              ["kind": "screen", "reason": "budget_exhausted",
+                               "restarts": current.restarts])
+            }
+            return nil
+        }
+        return current
+    }
+
+    func recognizeBlocks(_ image: CGImage) throws -> [ScreenOCR.Block] {
+        guard let worker = workerClient() else {
+            return try ScreenOCR().recognizeBlocks(image)
+        }
+        let reply: [String: Any]
+        do {
+            reply = try worker.send(op: .recognize, image: image, timeout: Self.deadline)
+        } catch OCRWorkerClient.ClientError.budgetExhausted {
+            return try ScreenOCR().recognizeBlocks(image)
+        }
+        switch reply["status"] as? String {
+        case "ok":
+            return ((reply["blocks"] as? [[String: Any]]) ?? []).compactMap { block in
+                guard let text = block["text"] as? String,
+                      let x = block["x"] as? Double, let y = block["y"] as? Double,
+                      let w = block["w"] as? Double, let h = block["h"] as? Double else { return nil }
+                return ScreenOCR.Block(text: text, bounds: CGRect(x: x, y: y, width: w, height: h))
+            }
+        case "busy":
+            throw VisionGateError.busy
+        default:
+            throw OCRWorkerClient.ClientError.badReply
+        }
+    }
+
+    func terminate() {
+        lock.lock()
+        let current = client
+        client = nil
+        lock.unlock()
+        current?.terminate()
+    }
 }
