@@ -1217,8 +1217,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     /// the per-line UI and garbage rules, then the block-level stray
     /// rules (SubtitleNoiseFilter).
     static func stripSubtitleNoise(_ text: String) -> (kept: [String], dropped: [String]) {
+        // A lone letter after the sentence's end is an OCR scrap
+        // ("…I have to know. o" -> 「知らなきゃ。o」, note 0109).
         let lines = text.components(separatedBy: "\n")
             .filter { !$0.trimmingCharacters(in: .whitespaces).isEmpty }
+            .map { line -> String in
+                line.replacingOccurrences(of: #"([.!?…])\s+[A-Za-z]$"#, with: "$1",
+                                          options: .regularExpression)
+            }
         let isFragment: (String) -> Bool = {
             isUIFragmentLine($0) || SubtitleNoiseFilter.isGarbageLine($0)
         }
@@ -1946,7 +1952,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
                         self.logger.record("reading_displayed", fields: ["blocks": results.count])
                         if self.readingPanel == nil { self.readingPanel = ReadingPanel() }
                         self.readingPanel?.show(blocks: results)
-                        self.readingOverlay?.show(blocks: results,
+                        self.readingOverlay?.show(blocks: Self.chipBlocks(results, logger: self.logger),
                                                   videoSize: CGSize(width: CGFloat(frame.width),
                                                                     height: CGFloat(frame.height)))
                         self.readingOverlayShown = true
@@ -2074,7 +2080,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
                 // display by 85 % or more, only the timestamps move.
                 let texts = Self.readingTextSet(blocks)
                 if self.autoReadOverlayShown || self.readingPanelAutoShown,
-                   Self.overlap(texts, self.autoReadShownTexts) >= 0.85 {
+                   Self.overlap(texts, self.autoReadShownTexts) >= 0.75 {
                     self.lastAutoReadFingerprint = fingerprint
                     self.lastReadingValidationAt = Date()
                     self.autoReadBusy = false
@@ -2148,7 +2154,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
                             if self.readingPanel == nil { self.readingPanel = ReadingPanel() }
                             self.readingPanel?.show(blocks: results)
                             self.readingPanelAutoShown = true
-                            self.readingOverlay?.show(blocks: results,
+                            self.readingOverlay?.show(blocks: Self.chipBlocks(results, logger: self.logger),
                                                       videoSize: CGSize(width: CGFloat(frame.width),
                                                                         height: CGFloat(frame.height)))
                             self.readingOverlayShown = true
@@ -3046,6 +3052,43 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     /// as one unit so the model keeps the block's context.
     private func translateReadingBlock(_ text: String,
                                        priority: TranslationScheduler.Priority) async -> String {
+        // Same source, same translation (note 0119): a magazine page
+        // re-read every few seconds was retranslated each time — 269
+        // translations of 128 distinct blocks in two minutes — and the
+        // wording changed between passes (three versions of one block).
+        if let cached = Self.readingCache.value(for: text) { return cached }
+        let result = await translateReadingBlockUncached(text, priority: priority)
+        if !result.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            Self.readingCache.store(result, for: text)
+        }
+        return result
+    }
+
+    static let readingCache = ReadingTranslationCache()
+
+    /// Which blocks get an on-screen chip (note 0119). A page with 15 or
+    /// more blocks (a book or magazine spread) gets none: chips there
+    /// could not avoid the text and covered it and each other, and the
+    /// side panel lists the page anyway. Heading scraps ("TH HIS",
+    /// "NG") get no chip either.
+    static func chipBlocks(_ results: [(source: String, translation: String, bounds: CGRect)],
+                           logger: DiagnosticLogger?) -> [(source: String, translation: String, bounds: CGRect)] {
+        if results.count >= 15 {
+            logger?.record("reading_chips_skipped_dense", fields: ["blocks": results.count])
+            return []
+        }
+        return results.filter { result in
+            let tokens = result.source.split(whereSeparator: { $0 == " " || $0 == "\n" })
+            let letters = result.source.filter { $0.isLetter }.count
+            let isScrap = tokens.count <= 2 && letters <= 6
+                && lookupReadingTerm(result.source) == nil
+                && result.source == result.source.uppercased()
+            return !isScrap
+        }
+    }
+
+    private func translateReadingBlockUncached(_ text: String,
+                                               priority: TranslationScheduler.Priority) async -> String {
         // Button glyphs at either end and icon garbage in front are
         // removed before anything reaches the translator (C1/C2 of
         // the 21:2x candidate list): the model read a trailing "O"
@@ -3089,6 +3132,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             let priceOnly = trimmed.split(separator: " ").allSatisfy {
                 Self.isPriceToken(String($0)) || Self.isGarbledPrice(String($0))
             } || (trimmed.count <= 2 && !trimmed.contains(" "))
+                // Social-media handles, intact or OCR-split
+                // ("@have a.vice day", note 0039).
+                || trimmed.hasPrefix("@")
             if let term = Self.lookupReadingTerm(rawTrimmed) ?? Self.lookupReadingTerm(trimmed)
                 ?? Self.translateButtonRow(trimmed) ?? (priceOnly ? trimmed : nil) {
                 openUnit = nil
@@ -3334,6 +3380,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     /// is neither a dictionary term nor an English word
     /// ("VONEENGINEERE").
     static func isReadingNoise(_ tokens: [String]) -> Bool {
+        // Logo / glitch scraps with impossible capitals ("GIeft",
+        // "gRand SETTINGS Chert aUGOV", note 0109) — the subtitle rule.
+        if !tokens.isEmpty, SubtitleNoiseFilter.isIrregularCase(tokens.joined(separator: " ")) {
+            return true
+        }
         if (2...4).contains(tokens.count), let last = tokens.last,
            (1...2).contains(last.count), last.allSatisfy({ $0.isLetter }),
            tokens.contains(where: { token in
@@ -3523,7 +3574,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     /// a tab row or category strip, not a sentence.
     private static func isTokenLine(_ line: String) -> Bool {
         let words = line.components(separatedBy: .whitespaces).filter { !$0.isEmpty }
-        guard words.count >= 2 else { return false }
+        // Five or more capitals words are a sign or a sentence, which
+        // word-by-word translation turned into 「お知らせ いやだ 酒 TO BE
+        // 接客済み…」; translated whole it reads 「21歳未満のお客様に
+        // アルコール類は提供いたしません。」 (note 0054).
+        guard words.count >= 2, words.count <= 4 else { return false }
         let punctuation = CharacterSet(charactersIn: "-&'")
         return words.allSatisfy { word in
             word.count >= 2 && word == word.uppercased()
@@ -4055,3 +4110,28 @@ let delegate = AppDelegate()
 app.delegate = delegate
 app.setActivationPolicy(.regular)
 app.run()
+
+
+/// Session-wide reading-mode translations by source text (note 0119).
+/// Bounded; the oldest half is dropped when full.
+final class ReadingTranslationCache {
+    private let lock = NSLock()
+    private var entries: [String: String] = [:]
+    private var order: [String] = []
+    private let limit = 4000
+
+    func value(for source: String) -> String? {
+        lock.lock(); defer { lock.unlock() }
+        return entries[source]
+    }
+
+    func store(_ translation: String, for source: String) {
+        lock.lock(); defer { lock.unlock() }
+        if entries[source] == nil { order.append(source) }
+        entries[source] = translation
+        if order.count > limit {
+            for key in order.prefix(limit / 2) { entries[key] = nil }
+            order.removeFirst(limit / 2)
+        }
+    }
+}

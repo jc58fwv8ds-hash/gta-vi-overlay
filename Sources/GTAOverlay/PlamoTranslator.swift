@@ -159,7 +159,9 @@ final class PlamoTranslator {
         let process = Process()
         process.executableURL = URL(fileURLWithPath: executable)
         process.arguments = [
-            "-m", modelURL.path, "-c", "2048", "--host", "127.0.0.1", "--port", "18082",
+            // 4096 (was 2048): the example pairs alone are ~1,500
+            // tokens now (2026-11-29).
+            "-m", modelURL.path, "-c", "4096", "--host", "127.0.0.1", "--port", "18082",
             "--alias", "plamo-3-translate", "--jinja", "--no-prefill-assistant"
         ]
         try process.run()
@@ -245,7 +247,8 @@ final class PlamoTranslator {
             .filter { !$0.isEmpty }
         guard !inputLines.isEmpty else { throw TranslationError.emptyTranslation }
         let combined = try await requestTranslation(text, maxTokens: maxTokens)
-        if Self.coversAllLines(combined, inputLines: inputLines) { return combined }
+        if Self.coversAllLines(combined, inputLines: inputLines),
+           !Self.isEchoedExample(input: text, output: combined) { return combined }
         // Keep multi-line context in the first request. If Plamo drops a
         // line, fall back to per-line translation — but never let one bad
         // line take the whole block down with it. Lines that succeed are
@@ -332,6 +335,7 @@ final class PlamoTranslator {
     private func attemptLine(_ line: String, maxTokens: Int) async throws -> String? {
         do {
             let value = try await requestTranslation(line, maxTokens: maxTokens)
+            guard !Self.isEchoedExample(input: line, output: value) else { return nil }
             return Self.coversAllLines(value, inputLines: [line]) ? value : nil
         } catch TranslationError.emptyTranslation {
             return nil
@@ -478,21 +482,9 @@ final class PlamoTranslator {
         return pairs
     }
 
-    private func requestTranslation(_ text: String, maxTokens: Int) async throws -> String {
-        try await ensureServer()
-        var request = URLRequest(url: endpoint.appendingPathComponent("v1/chat/completions"))
-        request.httpMethod = "POST"
-        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        request.timeoutInterval = 15
-        // Fixed example pairs steer the register: plain spoken forms
-        // instead of polite です/ます slips in pleading or shouting scenes,
-        // one stable rendering per speaker label, and a product name kept
-        // as katakana instead of a literal translation ("Fat One" ->
-        // ファット・ワン, never デブ). Measured on a 31-line set from live
-        // play: polite-form lines 3 -> 0, speaker-label flips eliminated,
-        // and a chicken-sound mistranslation (cluck -> カチッ) corrected,
-        // at a cost of only ~10-40 ms per request.
-        let examples: [[String: String]] = [
+    /// The fixed example pairs (moved here from requestTranslation so
+    /// the echo guard below can see them).
+    static let fewShotExamples: [[String: String]] = [
             ["role": "user", "content": "Manager: Please, no... don't do this to me!"],
             ["role": "assistant", "content": "店長：お願いだ、やめてくれ…！"],
             ["role": "user", "content": "M7: You wanna mess with me, homie? Say it to my face."],
@@ -604,8 +596,75 @@ final class PlamoTranslator {
             // Note 0108: the name Cal was read as part of a verb
             // (「次はセンド・カルを。」).
             ["role": "user", "content": "Send Cal next time."],
-            ["role": "assistant", "content": "次はカルを寄こしてくれ。"]
+            ["role": "assistant", "content": "次はカルを寄こしてくれ。"],
+            // Note 0116 (the Shirley conversation): errands, not
+            // deliveries; "they will be" answers the line before.
+            ["role": "user", "content": "Shirley: Did you get my rum?"],
+            ["role": "assistant", "content": "シャーリー：私のラム、買ってきてくれた？"],
+            ["role": "user", "content": "Shirley: Oh, did you leave it in your car?"],
+            ["role": "assistant", "content": "シャーリー：あら、車に置いてきたの？"],
+            ["role": "user", "content": "Shirley: You really are a sweetheart, getting me this bottle."],
+            ["role": "assistant", "content": "シャーリー：このボトルを買ってきてくれるなんて、本当に優しいのね。"],
+            ["role": "user", "content": "Jason: Hope your Mai Tais are good.\nShirley: Oh, they will be for sure!"],
+            ["role": "assistant", "content": "ジェイソン：マイタイがうまいといいな。\nシャーリー：ええ、絶対おいしいわよ！"]
         ]
+
+    /// Note 0109: the model sometimes answers a line with one of the
+    /// example translations verbatim (「キー・レントにある海辺の場末のバー。」
+    /// for Mandy's "what does-what does a convict have…"). An output equal
+    /// to an example answer, for an input that is not that example's
+    /// line, is rejected (it goes to the retry path).
+    static let exampleAnswers: [String: String] = {
+        var map: [String: String] = [:]
+        var lastUser = ""
+        for message in fewShotExamples {
+            if message["role"] == "user" { lastUser = message["content"] ?? "" }
+            else if let answer = message["content"] { map[answer] = lastUser }
+        }
+        return map
+    }()
+
+    static func isEchoedExample(input: String, output: String) -> Bool {
+        let trimmed = output.trimmingCharacters(in: .whitespacesAndNewlines)
+        let source = input.trimmingCharacters(in: .whitespacesAndNewlines)
+        func bigrams(_ text: String) -> Set<String> {
+            let chars = Array(text)
+            guard chars.count >= 2 else { return [text] }
+            return Set((0..<(chars.count - 1)).map { String(chars[$0...$0 + 1]) })
+        }
+        let outputPairs = bigrams(trimmed)
+        for (answer, exampleSource) in exampleAnswers where source != exampleSource {
+            if answer.count < 10 {
+                // Short answers ("閉じる") only by exact match.
+                if trimmed == answer { return true }
+                continue
+            }
+            // Overlap of character pairs against the smaller side: the
+            // live echo 「キー・レントの海辺の場末のバー。」 scores 0.87 against
+            // the example answer, an ordinary translation about 0.02.
+            guard trimmed.count >= 10 else { continue }
+            let answerPairs = bigrams(answer)
+            let shared = Double(outputPairs.intersection(answerPairs).count)
+            if shared / Double(min(outputPairs.count, answerPairs.count)) >= 0.8 { return true }
+        }
+        return false
+    }
+
+    private func requestTranslation(_ text: String, maxTokens: Int) async throws -> String {
+        try await ensureServer()
+        var request = URLRequest(url: endpoint.appendingPathComponent("v1/chat/completions"))
+        request.httpMethod = "POST"
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.timeoutInterval = 15
+        // Fixed example pairs steer the register: plain spoken forms
+        // instead of polite です/ます slips in pleading or shouting scenes,
+        // one stable rendering per speaker label, and a product name kept
+        // as katakana instead of a literal translation ("Fat One" ->
+        // ファット・ワン, never デブ). Measured on a 31-line set from live
+        // play: polite-form lines 3 -> 0, speaker-label flips eliminated,
+        // and a chicken-sound mistranslation (cluck -> カチッ) corrected,
+        // at a cost of only ~10-40 ms per request.
+        let examples = Self.fewShotExamples
         request.httpBody = try JSONSerialization.data(withJSONObject: [
             "model": "plamo-3-translate",
             "messages": examples + Self.speakerGenderExamples(for: text)

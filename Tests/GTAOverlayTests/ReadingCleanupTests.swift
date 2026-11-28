@@ -170,4 +170,18 @@ final class ReadingCleanupTests: XCTestCase {
         XCTAssertEqual(merged.map(\.text),
                        ["Mandy's rent just came through. See that? I knew you could charm her, you salty dog!"])
     }
+
+    /// Notes 0109 / 0116 / 0054 (code side).
+    func testNote0109() {
+        XCTAssertTrue(PlamoTranslator.isEchoedExample(
+            input: "Mandy: what does-what does a convict have that I don't have?",
+            output: "キー・レントの海辺の場末のバー。"))
+        XCTAssertFalse(PlamoTranslator.isEchoedExample(
+            input: "Seafront dive bar in Key Lento.", output: "キー・レントにある海辺の場末のバー。"))
+        XCTAssertFalse(PlamoTranslator.isEchoedExample(input: "Close the door", output: "ドアを閉じる"))
+        XCTAssertEqual(AppDelegate.cleanReadingLine("GIeft"), "")
+        XCTAssertEqual(AppDelegate.cleanReadingLine("gRand SETTINGS"), "")
+        XCTAssertEqual(AppDelegate.stripSubtitleNoise("Mandy: No! I-I have to know. o").kept,
+                       ["Mandy: No! I-I have to know."])
+    }
 }

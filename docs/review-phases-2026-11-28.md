@@ -573,3 +573,27 @@ sign-build で TEST_EXIT=0（9/9）・BUILD_EXIT=0・VERIFY_EXIT=0。警告は�
 4. チップが原文に被る
    - 自動の読むモードは画面の全ブロックを障害物にしていたが、**指示チップ（上下の帯のプロンプト・メッセージ）は自分の候補ブロックしか障害物にしていなかった**。指示スキャンで得た画面の全ブロックを障害物として渡すようにした（ReadingOverlayWindow.show の obstacles 引数）。「Map Pin Expired」の件が同じ経路か読むモード側かは、写真の場面のログだけでは断定できなかった。
 - テスト40件（環境変数指定時のみの5件はスキップ）合格。新セッション（01:16:00開始）。push は本人の回答待ち。
+
+## 2026-11-29（日）01:24 監督ノート0024・0039・0054・0109・0119・0116・0121 の誤訳バッチ（反映済み・目視待ち）
+適用順は 0109 の指示（0024 → 0039 → 0054 → 0109）、続けて 0119（0109 の次・0116 の前）、0116、0121。
+
+### 辞書（reading-terms.json 279→319件、変更前を reading-terms.json.bak-20261129-0125 に退避）
+- 0024: KENTON'S SEA ENCHANTRESS→ケントンのシー・エンチャントレス（SEA ENCHANTRESS／ENCHANTRESS も）、I'D RATHER BE→アイド・ラザー・ビー、UNDER WATER／UNDERWATER→水中、Adrenaline の説明文→「アドレナリンが一時的に被ダメージを軽減し、スタミナと集中力の消耗を遅らせる。」（意味の反転の修正。複数行のブロックは全体をつなげた形で引くので、行が分かれていても一致する）、THE TROOPER→ザ・トゥルーパー、IRON MAIDEN→アイアン・メイデン、TAKE OFF→脱ぐ、HULLS→船体、THE WIPE→ザ・ワイプ。
+- 0039: VIEW COMMENTS→コメントを見る、SURFACE→浮上、SCUBA GEAR→スキューバ装備（SCUBA も）、HEALTH BUFFED→体力強化、UNDERWATER DISCOVERIES→水中発見物。
+- 0054: MAP BRIEF→マップ概要、JASON'S '70 GANADO→ジェイソンの70年式GANADO（'70 GANADO も）、Repairs engine and collision damage.→エンジンと衝突による損傷を修理します。
+- 0109: TAKE PHOTO→写真を撮る、SHOW GRID→グリッド表示、REPAIRED→修理済み（「V Repaired」は先頭の1文字を外して一致）、GET SHIRLEY'S RUM→シャーリーのラムを手に入れろ、STASH TOTAL→隠し場所の合計、QUIT MISSION→ミッションを終了。
+- 0119: MORNING GLORY→モーニング・グローリー、PASSIONS→情熱、DENSE→デンス、雑誌の「Getting DENSE / Growing DENSER / Achieving SUPERDENSITY / Inspiring DENSITY in others.」は語句ごと（デンスになる／もっとデンスに／スーパーデンスの達成／周りもデンスに。）と全体の両方で固定。
+- 0121: SCRUB→こする（「SCRUB (R2」の「(R2」はボタン記号として外れる）、MOVE HANDS→手を動かす。
+- 見送り: 「Health buffed」は「体力強化」で固定（0039 の要確認は第一案で判断）。「Kenton u to check out」は OCR の崩れが大きく見送り。「Whatever you say, Do...」は軽微として見送り。
+### スラング辞書（slang.json 49→61件、変更前を slang.json.bak-20261129-0130 に退避）
+- got/bring/packing/carrying a piece → … a gun（字幕・読む両方。実機サーバーで「make sure you got a gun.」→「銃を忘れずに持っておけよ。」、「Bring a gun.」→「銃を持ってこい。」）、ballsack／ball sack → testicles（「金玉」）、another drop off → another delivery（「また配達が来たな。」）、dropped that stuff → delivered that stuff、the hog cleaned → the motorcycle cleaned（「バイクを洗ってもらった」）、them wrecks → them wrecked cars（「ボロボロの車」）、veteran hunted meat → meat hunted by veteran hunters（「ベテランハンターが…」）。
+### few-shot（52→56組）
+- 0116 シャーリーの会話: 「Did you get my rum?」→「私のラム、買ってきてくれた？」、「Oh, did you leave it in your car?」→「あら、車に置いてきたの？」、「You really are a sweetheart, getting me this bottle.」→「このボトルを買ってきてくれるなんて、本当に優しいのね。」、「Jason: Hope your Mai Tais are good. / Shirley: Oh, they will be for sure!」→「…ええ、絶対おいしいわよ！」。例文以外でも「Did you get my cigarettes?」→「私のタバコ、買ってきてくれた？」、「did you leave them at the bar?」→「バーに置いてきたの？」となることを実機サーバーで確認。
+### コード側
+- 例文の丸写し防止（0109 の最優先）: 指示チップに Mandy の台詞の訳として few-shot の例文の訳（場末のバー）が出ていた。訳文が例文の答えとほぼ同じ（文字の2字組の重なり0.8以上、10文字以上。短い答えは完全一致のみ）で、入力がその例文でない場合は不採用にして再試行へ回す（PlamoTranslator.isEchoedExample）。実例の「キー・レントの海辺の場末のバー。」は重なり0.87で検出、通常の訳は約0.02。
+- 長い全大文字の看板文（5語以上）は語ごとに訳さず文として訳す（isTokenLine を4語以下に限定）。「NOTICE NO ALCOHOL TO BE SERVED…」→「21歳未満のお客様にアルコール類は提供いたしません。」、「WARNING WE WILL NOT TOLERATE…」→「警告：スタッフへの身体的・精神的な虐待は一切容認いたしません。」（実機サーバー）。崩れた看板文は翻訳モデルが英語を返すため不採用になり表示されない。
+- 読むモードのゴミ: あり得ない大文字配置の行（「GIeft」「gRand SETTINGS」）は訳さない（字幕と同じ規則）。「@」で始まる行（崩れたハンドルを含む）は訳さず原文のまま。
+- 字幕の文末の後ろの1文字（「…know. o」）を落とす。
+- 0119 本・雑誌ページ: ①読むモードの訳を原文ごとにキャッシュ（セッション中、4,000件まで）。同じ原文は再翻訳しないので、遅さと訳の揺れが止まる見込み（ログでは2分間に128種の原文を269回翻訳し、同じブロックが最大14回）。②同じ画面とみなす文字列の重なりを85%→75%に。③15ブロック以上の画面（本・雑誌の見開き）は画面上のチップを出さず、サイドパネルだけにする（reading_chips_skipped_dense）。④辞書に無い2語以下・6文字以下の全大文字の欠片（「TH HIS」「NG」）にはチップを出さない。画面変化→最初のチップまでの秒数は次の実地で計測する。
+- 翻訳サーバーの文脈を2,048→4,096トークンに（例文だけで約1,530トークンになったため）。11/27 から動いていた旧サーバー（PID 52645、-c 2048）を止め、アプリが新しい設定で起動し直した（PID 50177、-c 4096）。新しいサーバーで字幕の表示（遅延333・248ms）と読むモードの訳が出ることを確認。
+- テスト41件（環境変数指定時のみの5件はスキップ）合格。新セッション 86A0F6E1（01:23:56開始）。push は本人の回答待ち。
