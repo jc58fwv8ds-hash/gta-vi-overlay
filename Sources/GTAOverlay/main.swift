@@ -3422,9 +3422,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     /// 「Xを回収せよ！」). Nil unless every phrase is in the dictionary.
     static func translateButtonRow(_ line: String) -> String? {
         let tokens = line.split(separator: " ").map(String.init)
+        // In an all-capitals row a lone capital ("A SAVE CURRENT OUTFIT A
+        // BACK", a misread button glyph) and a count ("(1/5)") separate
+        // phrases too (note 0139).
+        let allCaps = line == line.uppercased()
         let isSeparator: (String) -> Bool = { token in
             buttonHintTokens.contains(token.lowercased())
                 || !token.contains(where: { $0.isLetter || $0.isNumber })
+                || (allCaps && token.count == 1 && token.first!.isLetter)
+                || token.range(of: #"^\(\d+/\d+\)$"#, options: .regularExpression) != nil
         }
         guard tokens.count >= 3, tokens.contains(where: isSeparator) else { return nil }
         var out: [String] = []
@@ -3681,7 +3687,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         let destButton = NSButton(title: "保存先を変更…", target: self,
                                   action: #selector(chooseRecordDirectory))
         destButton.bezelStyle = .rounded
-        let destRow = NSStackView(views: [NSTextField(labelWithString: "保存先:"), dest, destButton])
+        // Note 0143: open the folder the recordings are saved in.
+        let openButton = NSButton(title: "保存先を開く", target: self,
+                                  action: #selector(openRecordDirectory))
+        openButton.bezelStyle = .rounded
+        let destRow = NSStackView(views: [NSTextField(labelWithString: "保存先:"), dest,
+                                          openButton, destButton])
         destRow.orientation = .horizontal
         destRow.spacing = 6
 
@@ -3701,6 +3712,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     @objc private func toggleMuteWhileRecording() {
         UserDefaults.standard.set(muteRecordToggle?.state == .on,
                                   forKey: "muteSubtitlesWhileRecording")
+    }
+
+    @objc private func openRecordDirectory() {
+        let folder = CaptureSource.recordingDirectory
+        try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        NSWorkspace.shared.open(folder)
+        logger.record("record_folder_opened", fields: [:])
     }
 
     @objc private func chooseRecordDirectory() {
@@ -4140,12 +4158,24 @@ final class ReadingTranslationCache {
     private var order: [String] = []
     private let limit = 4000
 
+    /// Case, spacing and punctuation do not split entries: OCR read one
+    /// magazine line slightly differently on each pass and every variant
+    /// got its own, different translation (note 0139).
+    static func key(_ source: String) -> String {
+        source.lowercased()
+            .components(separatedBy: CharacterSet.alphanumerics.inverted)
+            .filter { !$0.isEmpty }
+            .joined(separator: " ")
+    }
+
     func value(for source: String) -> String? {
+        let source = Self.key(source)
         lock.lock(); defer { lock.unlock() }
         return entries[source]
     }
 
     func store(_ translation: String, for source: String) {
+        let source = Self.key(source)
         lock.lock(); defer { lock.unlock() }
         if entries[source] == nil { order.append(source) }
         entries[source] = translation

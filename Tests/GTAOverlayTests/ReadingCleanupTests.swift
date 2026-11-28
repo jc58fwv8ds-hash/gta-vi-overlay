@@ -184,4 +184,14 @@ final class ReadingCleanupTests: XCTestCase {
         XCTAssertEqual(AppDelegate.stripSubtitleNoise("Mandy: No! I-I have to know. o").kept,
                        ["Mandy: No! I-I have to know."])
     }
+
+    /// Note 0139.
+    func testNote0139() {
+        XCTAssertEqual(AppDelegate.translateButtonRow("A SAVE CURRENT OUTFIT A BACK"), "A 今の衣装を保存 A 戻る")
+        XCTAssertEqual(AppDelegate.translateButtonRow("WEAR X BACK"), "着る X 戻る")
+        XCTAssertEqual(AppDelegate.translateButtonRow("ADD TO TRUNK (1/5) • WEAR X EXIT"),
+                       "トランクに入れる (1/5) • 着る X 閉じる")
+        XCTAssertEqual(ReadingTranslationCache.key("another ounce of bitch leaves my body."),
+                       ReadingTranslationCache.key("Another ounce of  bitch leaves my body"))
+    }
 }
