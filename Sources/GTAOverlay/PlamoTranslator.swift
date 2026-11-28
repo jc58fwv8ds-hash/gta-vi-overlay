@@ -593,7 +593,11 @@ final class PlamoTranslator {
             ["role": "user", "content": "Hot shit!"],
             ["role": "assistant", "content": "すげえ！"],
             ["role": "user", "content": "Secret Stash!"],
-            ["role": "assistant", "content": "秘密の隠し場所！"]
+            ["role": "assistant", "content": "秘密の隠し場所！"],
+            // Supervisor note 2317 / user 2330: "401K" (retirement plan)
+            // was rendered as an amount, 「40万1千ドル」.
+            ["role": "user", "content": "401K, medical, the works!"],
+            ["role": "assistant", "content": "401K、医療保険、全部込みだ！"]
         ]
         request.httpBody = try JSONSerialization.data(withJSONObject: [
             "model": "plamo-3-translate",

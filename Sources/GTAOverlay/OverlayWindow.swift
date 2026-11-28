@@ -78,7 +78,12 @@ private final class TranslationView: NSView {
         let height = min(ceil(measurement.height) + 20, bounds.height * 0.45)
         let videoRect = AVMakeRect(aspectRatio: videoSize, insideRect: bounds)
         let sourceTop = videoRect.minY + subtitleTop * videoRect.height
-        let y = min(max(sourceTop + 8, videoRect.minY + 8),
+        // The plate's lower edge sat about 2 pt above the OCR'd top of
+        // the English line, and the English showed through its edge
+        // (supervisor note 2330, frames of the 23:20 recording). An extra
+        // 1.2 % of the video height keeps the two apart.
+        let gap = 8 + videoRect.height * 0.012
+        let y = min(max(sourceTop + gap, videoRect.minY + 8),
                     videoRect.maxY - height - 8)
         let rect = NSRect(x: (bounds.width - width) / 2, y: y,
                           width: width, height: height)

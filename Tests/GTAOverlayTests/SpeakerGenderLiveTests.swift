@@ -29,4 +29,17 @@ final class SpeakerGenderLiveTests: XCTestCase {
             print("GENDER_LIVE \(line) || Lucia=\(female) || Driver=\(other)")
         }
     }
+
+    func test401KLive() async throws {
+        guard ProcessInfo.processInfo.environment["GTA_PLAMO_LIVE"] == "1" else {
+            throw XCTSkip("GTA_PLAMO_LIVE not set")
+        }
+        let model = URL(fileURLWithPath: NSHomeDirectory())
+            .appendingPathComponent("Models/plamo-3-translate-0.8b-gguf/plamo-3-translate-0.8b-Q4_K_M.gguf")
+        let translator = PlamoTranslator(modelURL: model)
+        for line in ["M7: 401K, medical, the works!", "Manager: We got a 401K plan and dental.",
+                     "You still paying into your 401K?"] {
+            print("K401_LIVE \(line) => \(try await translator.translate(line))")
+        }
+    }
 }
