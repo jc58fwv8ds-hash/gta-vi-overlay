@@ -1520,15 +1520,21 @@ final class CaptureSource: NSObject, InputSource, AVCaptureVideoDataOutputSample
             string: "読むモード\n",
             attributes: [.font: NSFont.systemFont(ofSize: height * 0.016, weight: .bold),
                          .foregroundColor: NSColor(calibratedWhite: 0.75, alpha: 1)])
+        // A full page (more than eight blocks) is burned as translations
+        // only: with the source lines the recorded panel showed a few
+        // blocks and "…ほか 16 件" (note 0213).
+        let compact = blocks.count > 8
         func entry(_ block: (translation: String, source: String), first: Bool) -> NSAttributedString {
             let piece = NSMutableAttributedString()
-            if !first { piece.append(NSAttributedString(string: "\n")) }
+            if !first { piece.append(NSAttributedString(string: compact ? "" : "\n")) }
             piece.append(NSAttributedString(string: block.translation + "\n",
                                             attributes: [.font: translationFont,
                                                          .foregroundColor: NSColor.white]))
-            piece.append(NSAttributedString(string: block.source + "\n",
-                                            attributes: [.font: sourceFont,
-                                                         .foregroundColor: NSColor(calibratedWhite: 0.7, alpha: 1)]))
+            if !compact {
+                piece.append(NSAttributedString(string: block.source + "\n",
+                                                attributes: [.font: sourceFont,
+                                                             .foregroundColor: NSColor(calibratedWhite: 0.7, alpha: 1)]))
+            }
             return piece
         }
         func heightOf(_ text: NSAttributedString) -> CGFloat {

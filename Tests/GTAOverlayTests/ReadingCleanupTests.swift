@@ -204,4 +204,34 @@ final class ReadingCleanupTests: XCTestCase {
         ]
         XCTAssertEqual(ScreenOCR.mergeSentenceBlocks(blocks).map(\.text), ["or any Ammu-Nation • ahead of a job."])
     }
+
+    /// Note 0213: failures are cached, near matches reuse translations.
+    func testReadingCacheFailuresAndNearMatches() {
+        let cache = ReadingTranslationCache()
+        cache.store("", for: "BODY COPY - ISSUE 79")
+        XCTAssertEqual(cache.value(for: "BODY COPY - ISSUE 79"), "")
+        cache.store("ノーラン・クロケットが早めのワークアウトで気分を盛り上げる。",
+                    for: "Nolan Crockett jacks you up with his early morning workout")
+        XCTAssertNotNil(cache.value(for: "Nolan Crockett jacks you up with his early mornng workout"))
+        XCTAssertNotNil(cache.value(for: "Nolan Crockett jacks you up with his early morning workout."))
+        XCTAssertNil(cache.value(for: "Completely different sentence here today"))
+    }
+
+    /// Note 0213: panel drops failures, untranslated lines and scraps.
+    func testPanelBlocks() {
+        let shown = ReadingPanel.panelBlocks([
+            (source: "BODY COPY - ISSUE 79", translation: "", bounds: .zero),
+            (source: "$569", translation: "$569", bounds: .zero),
+            (source: "NG GLORY", translation: "NG 栄光", bounds: .zero),
+            (source: "MORNING GLORY", translation: "モーニング・グローリー", bounds: .zero),
+            (source: "Hold to quickly view nearby tasks", translation: "長押しで近くのタスクを表示", bounds: .zero),
+        ])
+        XCTAssertEqual(shown.map(\.translation), ["モーニング・グローリー", "長押しで近くのタスクを表示"])
+    }
+
+    /// Note 0213: sound descriptions leave subtitles.
+    func testSoundDescriptions() {
+        XCTAssertEqual(AppDelegate.stripSubtitleNoise("[glass shatters]\nJason: Get down!").kept, ["Jason: Get down!"])
+        XCTAssertEqual(AppDelegate.stripSubtitleNoise("Lucia: Move! [gunshots]").kept, ["Lucia: Move!"])
+    }
 }

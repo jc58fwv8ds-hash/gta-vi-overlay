@@ -1231,8 +1231,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     static func stripSubtitleNoise(_ text: String) -> (kept: [String], dropped: [String]) {
         // A lone letter after the sentence's end is an OCR scrap
         // ("…I have to know. o" -> 「知らなきゃ。o」, note 0109).
+        // Sound descriptions in square brackets ("[glass shatters]",
+        // note 0213) are removed; a line that was only that goes.
         let lines = text.components(separatedBy: "\n")
-            .filter { !$0.trimmingCharacters(in: .whitespaces).isEmpty }
+            .map { line -> String in
+                line.replacingOccurrences(of: #"\s*\[[^\]]*\]\s*"#, with: " ",
+                                          options: .regularExpression)
+                    .trimmingCharacters(in: .whitespaces)
+            }
+            .filter { !$0.isEmpty }
             .map { line -> String in
                 line.replacingOccurrences(of: #"([.!?…])\s+[A-Za-z]$"#, with: "$1",
                                           options: .regularExpression)
@@ -3070,8 +3077,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         // wording changed between passes (three versions of one block).
         if let cached = Self.readingCache.value(for: text) { return cached }
         let result = await translateReadingBlockUncached(text, priority: priority)
-        if !result.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            Self.readingCache.store(result, for: text)
+        // A cancelled read is not a failure; anything else is cached,
+        // failures included (see ReadingTranslationCache).
+        if !Task.isCancelled {
+            Self.readingCache.store(result.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                                        ? "" : result, for: text)
         }
         return result
     }
@@ -4160,11 +4170,19 @@ app.run()
 
 /// Session-wide reading-mode translations by source text (note 0119).
 /// Bounded; the oldest half is dropped when full.
+///
+/// Note 0213: failures are remembered too (for ten minutes) — the same
+/// failing heading ("BODY COPY - ISSUE 79") was retried on every pass,
+/// and a failure is the expensive case (retries and repairs) — and a
+/// miss falls back to a near match (four or more words, word overlap
+/// 0.8 or more) so OCR jitter on long lines reuses the translation.
 final class ReadingTranslationCache {
+    private struct Entry { let translation: String; let tokens: Set<String>; let storedAt: Date }
     private let lock = NSLock()
-    private var entries: [String: String] = [:]
+    private var entries: [String: Entry] = [:]
     private var order: [String] = []
     private let limit = 4000
+    static let failureLifetime: TimeInterval = 600
 
     /// Case, spacing and punctuation do not split entries: OCR read one
     /// magazine line slightly differently on each pass and every variant
@@ -4176,19 +4194,36 @@ final class ReadingTranslationCache {
             .joined(separator: " ")
     }
 
+    /// The cached translation ("" for a remembered failure), or nil.
     func value(for source: String) -> String? {
-        let source = Self.key(source)
+        let key = Self.key(source)
         lock.lock(); defer { lock.unlock() }
-        return entries[source]
+        if let entry = entries[key], usable(entry) { return entry.translation }
+        let tokens = Set(key.split(separator: " ").map(String.init))
+        guard tokens.count >= 4 else { return nil }
+        var best: (score: Double, entry: Entry)?
+        for entry in entries.values where !entry.translation.isEmpty && entry.tokens.count >= 4 {
+            let score = Double(tokens.intersection(entry.tokens).count)
+                / Double(tokens.union(entry.tokens).count)
+            if score >= 0.8, score > (best?.score ?? 0) { best = (score, entry) }
+        }
+        return best?.entry.translation
+    }
+
+    private func usable(_ entry: Entry) -> Bool {
+        !entry.translation.isEmpty || Date().timeIntervalSince(entry.storedAt) < Self.failureLifetime
     }
 
     func store(_ translation: String, for source: String) {
-        let source = Self.key(source)
+        let key = Self.key(source)
+        let entry = Entry(translation: translation,
+                          tokens: Set(key.split(separator: " ").map(String.init)),
+                          storedAt: Date())
         lock.lock(); defer { lock.unlock() }
-        if entries[source] == nil { order.append(source) }
-        entries[source] = translation
+        if entries[key] == nil { order.append(key) }
+        entries[key] = entry
         if order.count > limit {
-            for key in order.prefix(limit / 2) { entries[key] = nil }
+            for old in order.prefix(limit / 2) { entries[old] = nil }
             order.removeFirst(limit / 2)
         }
     }

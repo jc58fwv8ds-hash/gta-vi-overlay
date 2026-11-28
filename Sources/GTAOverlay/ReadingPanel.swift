@@ -82,6 +82,32 @@ final class ReadingPanel: NSWindow {
         makeKeyAndOrderFront(nil)
     }
 
+    /// What the panel lists (note 0213, from recorded frames): no failed
+    /// lines (headings showed as 「（翻訳できませんでした）」), no lines that
+    /// came back as their own source (amounts such as "$569", raw
+    /// handles), and no block whose words are already in a longer block
+    /// of the same screen (a scrap "…NG GLORY" next to "MORNING GLORY").
+    static func panelBlocks(_ blocks: [(source: String, translation: String, bounds: CGRect)])
+        -> [(source: String, translation: String, bounds: CGRect)] {
+        let useful = blocks.filter { block in
+            let translation = block.translation.trimmingCharacters(in: .whitespacesAndNewlines)
+            return !translation.isEmpty && translation != block.source.trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        let keys = useful.map { ReadingTranslationCache.key($0.source) }
+        let tokens = keys.map { Set($0.split(separator: " ").map(String.init)) }
+        return useful.enumerated().filter { index, _ in
+            let mine = tokens[index]
+            guard !mine.isEmpty else { return false }
+            return !tokens.enumerated().contains { other, theirs in
+                guard other != index, keys[other].count > keys[index].count else { return false }
+                // Contained as text (a scrap cut mid-word: "ng glory" in
+                // "morning glory"), or mostly the same words.
+                return keys[other].contains(keys[index])
+                    || Double(mine.intersection(theirs).count) / Double(mine.count) >= 0.8
+            }
+        }.map(\.element)
+    }
+
     /// Fills the panel without bringing it forward (also used by tests to
     /// render it off screen).
     func setBlocks(_ blocks: [(source: String, translation: String, bounds: CGRect)]) {
@@ -96,13 +122,7 @@ final class ReadingPanel: NSWindow {
         // Screen order: top first (Vision y grows upward), then left to
         // right within a row (note 0108: the phone's first message was
         // listed near the bottom of the panel).
-        // Scraps whose translation came back empty ("J26 4B7", "PaL!",
-        // "COOP") are left out rather than listed as failures; a longer
-        // block that failed is still listed (note 0154).
-        let blocks = blocks.filter { block in
-            !(block.translation.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-              && block.source.split(whereSeparator: { $0 == " " || $0 == "\n" }).count <= 2)
-        }
+        let blocks = Self.panelBlocks(blocks)
         let ordered = blocks.sorted { a, b in
             if abs(a.bounds.maxY - b.bounds.maxY) > 0.015 { return a.bounds.maxY > b.bounds.maxY }
             return a.bounds.minX < b.bounds.minX

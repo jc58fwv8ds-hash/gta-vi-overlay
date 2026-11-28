@@ -606,7 +606,11 @@ final class PlamoTranslator {
             ["role": "user", "content": "Shirley: You really are a sweetheart, getting me this bottle."],
             ["role": "assistant", "content": "シャーリー：このボトルを買ってきてくれるなんて、本当に優しいのね。"],
             ["role": "user", "content": "Jason: Hope your Mai Tais are good.\nShirley: Oh, they will be for sure!"],
-            ["role": "assistant", "content": "ジェイソン：マイタイがうまいといいな。\nシャーリー：ええ、絶対おいしいわよ！"]
+            ["role": "assistant", "content": "ジェイソン：マイタイがうまいといいな。\nシャーリー：ええ、絶対おいしいわよ！"],
+            // Note 0213 (phone): a text with the subject dropped is the
+            // sender's own action ("(I) left your pay…"), not an order.
+            ["role": "user", "content": "Left your pay for those packages in your mailbox."],
+            ["role": "assistant", "content": "荷物代は郵便受けに置いといたぞ。"]
         ]
 
     /// Note 0109: the model sometimes answers a line with one of the
