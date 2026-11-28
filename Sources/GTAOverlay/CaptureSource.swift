@@ -795,14 +795,25 @@ final class CaptureSource: NSObject, InputSource, AVCaptureVideoDataOutputSample
     private func resetBurnedFrames() {
         burnedFramesLock.lock()
         burnedSubtitleFrames = 0
+        burnedTextFrames = 0
+        burnedPanelFrames = 0
+        burnedBookFrames = 0
         burnedFramesLock.unlock()
     }
 
-    private func noteBurnedFrame() {
+    /// Note 0233: the total counts any burned frame; the breakdown
+    /// tells a subtitle frame from a reading-panel or book frame.
+    private var burnedPanelFrames = 0
+    private var burnedBookFrames = 0
+    private func noteBurnedFrame(subtitle: Bool, panel: Bool, book: Bool) {
         burnedFramesLock.lock()
         burnedSubtitleFrames += 1
+        if panel { burnedPanelFrames += 1 }
+        if book { burnedBookFrames += 1 }
+        if subtitle { burnedTextFrames += 1 }
         burnedFramesLock.unlock()
     }
+    private var burnedTextFrames = 0
 
     /// Logs how many frames carried a burned-in subtitle, so a
     /// saved file's subtitle track record is verifiable from the
@@ -813,10 +824,13 @@ final class CaptureSource: NSObject, InputSource, AVCaptureVideoDataOutputSample
     private func reportBurnedFrames() {
         burnedFramesLock.lock()
         let frames = burnedSubtitleFrames
+        let textFrames = burnedTextFrames, panelFrames = burnedPanelFrames, bookFrames = burnedBookFrames
         burnedSubtitleFrames = 0
+        burnedTextFrames = 0; burnedPanelFrames = 0; burnedBookFrames = 0
         burnedFramesLock.unlock()
         guard frames > 0 else { return }
-        var fields: [String: Any] = ["frames": frames]
+        var fields: [String: Any] = ["frames": frames, "subtitle_frames": textFrames,
+                                     "panel_frames": panelFrames, "book_frames": bookFrames]
         if let lastRecordingID {
             fields["recording_id"] = lastRecordingID.uuidString
         }
@@ -1039,7 +1053,8 @@ final class CaptureSource: NSObject, InputSource, AVCaptureVideoDataOutputSample
                let burned = burnSubtitle(text: text, panel: book.isEmpty ? panel : book,
                                          book: !book.isEmpty, into: sampleBuffer) {
                 videoSample = burned
-                noteBurnedFrame()
+                noteBurnedFrame(subtitle: !text.isEmpty, panel: book.isEmpty && !panel.isEmpty,
+                                book: !book.isEmpty)
             }
         }
         recorder.appendVideo(videoSample)

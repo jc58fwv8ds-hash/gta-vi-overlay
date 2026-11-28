@@ -254,4 +254,22 @@ final class ReadingCleanupTests: XCTestCase {
         XCTAssertFalse(AppDelegate.worthShowing([(source: "Alliste", translation: "アリステ", bounds: .zero)]))
         XCTAssertTrue(AppDelegate.worthShowing([(source: "Hold to quickly view nearby tasks", translation: "長押しで…", bounds: .zero)]))
     }
+
+    /// Note 0233.
+    func testNote0233Terms() {
+        let cases = ["HOTTEST GYM": "最高にホットなジム", "BODY COPY": "本文", "SELFIE (R3": "セルフィー",
+                     "SKINDECENT": "スキンデセント", "L DYNAMIX FITNESS": "ダイナミクス・フィットネス",
+                     "LaRouche on Giving Geriatrics a Glow-Up": "ラルーシュ、お年寄りを輝かせる"]
+        for (source, expected) in cases {
+            XCTAssertEqual(AppDelegate.lookupTermForTest(AppDelegate.cleanReadingLine(source)), expected, source)
+        }
+    }
+
+    func testLineFailureMemory() {
+        let t = PlamoTranslator(modelURL: URL(fileURLWithPath: "/nonexistent"))
+        XCTAssertFalse(t.recentlyFailed("L DYNAMIX FITNESS"))
+        t.rememberFailedLine("L DYNAMIX FITNESS")
+        XCTAssertTrue(t.recentlyFailed("l dynamix  fitness"))
+        XCTAssertFalse(t.recentlyFailed("..."))
+    }
 }

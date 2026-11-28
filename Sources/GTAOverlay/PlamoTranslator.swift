@@ -40,6 +40,37 @@ final class PlamoTranslator {
     /// not be translated even after every repair. The rest of its block is
     /// still displayed; only this line is missing.
     var onFailedLine: ((String) -> Void)?
+
+    /// Lines that already failed every repair (note 0233: the same
+    /// "L DYNAMIX FITNESS" failed three times in 13 s, because the
+    /// block around it changed and missed the block-level cache).
+    /// Remembered for ten minutes so the retries and repairs are not
+    /// paid again; the failure is logged once per lifetime.
+    static let lineFailureLifetime: TimeInterval = 600
+    private let failedLinesLock = NSLock()
+    private var failedLines: [String: Date] = [:]
+    static func lineFailureKey(_ line: String) -> String {
+        line.lowercased().filter { $0.isLetter || $0.isNumber }
+    }
+    func recentlyFailed(_ line: String) -> Bool {
+        let key = Self.lineFailureKey(line)
+        guard !key.isEmpty else { return false }
+        failedLinesLock.lock(); defer { failedLinesLock.unlock() }
+        guard let at = failedLines[key] else { return false }
+        if Date().timeIntervalSince(at) < Self.lineFailureLifetime { return true }
+        failedLines[key] = nil
+        return false
+    }
+    func rememberFailedLine(_ line: String) {
+        let key = Self.lineFailureKey(line)
+        guard !key.isEmpty else { return }
+        failedLinesLock.lock(); defer { failedLinesLock.unlock() }
+        if failedLines.count > 500 {
+            let now = Date()
+            failedLines = failedLines.filter { now.timeIntervalSince($0.value) < Self.lineFailureLifetime }
+        }
+        failedLines[key] = Date()
+    }
     /// Called when slang normalization rewrote a line before translation.
     var onNormalized: ((String, String) -> Void)?
     /// Diagnostics sink for server lifecycle events (identity
@@ -259,14 +290,21 @@ final class PlamoTranslator {
         // noise all along.
         if inputLines.count > 1 {
             var translated: [String?] = []
-            for line in inputLines {
+            var knownFailures = Set<Int>()
+            for (index, line) in inputLines.enumerated() {
+                if recentlyFailed(line) {
+                    knownFailures.insert(index)
+                    translated.append(nil)
+                    continue
+                }
                 do {
                     translated.append(try await translateLineWithFallback(line, maxTokens: maxTokens))
                 } catch TranslationError.untranslatedOutput {
                     translated.append(nil)
                 }
             }
-            for index in translated.indices where translated[index] == nil {
+            for index in translated.indices
+            where translated[index] == nil && !knownFailures.contains(index) {
                 let line = inputLines[index]
                 if let joined = try await translateBySentences(line, maxTokens: maxTokens) {
                     translated[index] = joined
@@ -291,7 +329,10 @@ final class PlamoTranslator {
             for (index, line) in inputLines.enumerated() {
                 if let value = translated[index] {
                     if !value.isEmpty { output.append(value) }
+                } else if knownFailures.contains(index) {
+                    onDiagnostic?("translation_line_failed_cached", ["text": line])
                 } else if Self.looksLikeEnglish(line), !Self.isNoiseFragment(line) {
+                    rememberFailedLine(line)
                     onFailedLine?(line)
                 } else {
                     onDiscardedLine?(line)

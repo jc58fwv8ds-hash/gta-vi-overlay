@@ -655,3 +655,10 @@ sign-build で TEST_EXIT=0（9/9）・BUILD_EXIT=0・VERIFY_EXIT=0。警告は�
 - **0215 誤訳4件**: 辞書に stow longarms／take ammo pack／take explosives pack／throb protein bar／current outfit と go get em の各形を追加（347→356 項目）。字幕側に few-shot「Go get 'em!」→「やっちまえ！」を追加。Plamo サーバーが停止中のため実訳での確認は未実施。
 - **0230 4K**: PS5 の電源が入るまで保留。既定の 1920x1080 は変更していない。
 - ビルドは ~/Applications/FreeCapture.app へ導入済み。監督がアプリを終了済みのため起動はしていない（再起動はユーザー）。
+
+## 2026-11-29 02:50 頃 — ノート 0233（反映済み・目視待ち）
+
+- 辞書に HOTTEST GYM→最高にホットなジム（VICE CITY'S HOTTEST GYM→バイスシティで一番ホットなジム）、BODY COPY→本文、SELFIE→セルフィー、SKINDECENT→スキンデセント、DYNAMIX FITNESS→ダイナミクス・フィットネス、LaRouche on Giving Geriatrics a Glow-Up→ラルーシュ、お年寄りを輝かせる、PLEASE DRINK RESPONSIBLY／DON'T SPILL A SINGLE DROP! を追加（356→366）。OCR 崩れ版の「垂れろ！」は辞書では直していない。
+- 失敗キャッシュの効き漏れ: 0213 のキャッシュはブロック単位で、周りの行が変わると別のブロックとして訳し直していた。翻訳器に行単位の失敗記憶（10分）を追加し、同じ行は再試行・修復をせず translation_line_failed_cached として記録する。
+- recording_subtitles_burned の 121 フレーム（022810、subtitles_on=false）: 件数は字幕・読むパネル・本の表示のどれかを焼いたフレームの合計だった。内訳 subtitle_frames／panel_frames／book_frames を追加。0232 以降は字幕表示オフでは読む表示も出ないため、パネルも焼き込まれない。
+- 字幕ワーカーのタイムアウト再起動の連続は観察のみ（コード変更なし）。確認済み録画の削除は未実施。
