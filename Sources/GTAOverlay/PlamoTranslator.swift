@@ -562,13 +562,30 @@ final class PlamoTranslator {
         })
     }
 
+    /// Letters from a script that has no place in a Japanese
+    /// rendering of English or Spanish: "5 O'CLOCK SHADOW" came back as
+    /// 「5時ظواهر」 with Arabic in it and was shown (supervision
+    /// 2026-11-28 (Sat) 20:39). Latin (with accents), kana, kanji and
+    /// full-width forms are allowed; anything else fails the line,
+    /// which sends it to the retry and repair paths.
+    static func containsForeignScript(_ text: String) -> Bool {
+        text.unicodeScalars.contains { scalar in
+            guard scalar.properties.isAlphabetic else { return false }
+            let v = scalar.value
+            return !((0x0000...0x024F).contains(v) || (0x1E00...0x1EFF).contains(v)
+                || (0x3000...0x30FF).contains(v) || (0x31F0...0x31FF).contains(v)
+                || (0x3400...0x9FFF).contains(v) || (0xF900...0xFAFF).contains(v)
+                || (0xFF00...0xFFEF).contains(v))
+        }
+    }
+
     private static func coversAllLines(_ translation: String, inputLines: [String]) -> Bool {
         let outputLines = translation.components(separatedBy: .newlines)
             .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
             .filter { !$0.isEmpty }
         guard outputLines.count >= inputLines.count else { return false }
         for (source, target) in zip(inputLines, outputLines) {
-            guard containsJapanese(target) else { return false }
+            guard containsJapanese(target), !containsForeignScript(target) else { return false }
             let sourceText = source.lowercased().trimmingCharacters(in: .whitespacesAndNewlines)
             if sourceText.count >= 4 && target.lowercased().contains(sourceText) { return false }
         }

@@ -2859,7 +2859,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     /// as one unit so the model keeps the block's context.
     private func translateReadingBlock(_ text: String,
                                        priority: TranslationScheduler.Priority) async -> String {
-        let lines = text.components(separatedBy: .newlines)
+        // Button glyphs at either end and icon garbage in front are
+        // removed before anything reaches the translator (C1/C2 of
+        // the 21:2x candidate list): the model read a trailing "O"
+        // (circle button) as 「お前」 and a garbled icon as a verb
+        // ("Wi Settings" -> 「設定をいじれ。」).
+        let rawLines = text.components(separatedBy: .newlines)
+        let lines = rawLines.map(Self.cleanReadingLine)
         var fixed: [Int: String] = [:]
         // `rest` holds translation UNITS, not lines: consecutive prose
         // lines are joined with spaces into one string and translated
@@ -2875,7 +2881,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         for (index, line) in lines.enumerated() {
             let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
             if trimmed.isEmpty { continue }
-            if let term = Self.lookupReadingTerm(trimmed) {
+            // The raw line is looked up first: an entry may include
+            // what cleaning removes ("2d view r3").
+            let rawTrimmed = rawLines[index].trimmingCharacters(in: .whitespacesAndNewlines)
+            if let term = Self.lookupReadingTerm(rawTrimmed) ?? Self.lookupReadingTerm(trimmed) {
                 openUnit = nil
                 fixed[index] = term
             } else if Self.isTokenLine(trimmed) {
@@ -2963,7 +2972,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
                 out.append(term)
             } else if let restIndex = restIndexOfLine[index],
                       restIndex < translatedRest.count {
-                out.append(translatedRest[restIndex])
+                let source = rest[restIndex]
+                let translation = translatedRest[restIndex]
+                if Self.isSpuriousProfanity(source: source, translation: translation) {
+                    logger.record("reading_profanity_suppressed",
+                                  fields: ["source": source, "translation": translation])
+                    out.append(source)
+                } else {
+                    out.append(translation)
+                }
             }
         }
         if out.isEmpty { out = translatedRest }
@@ -2978,6 +2995,75 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
                                "fixed_lines": fixed.count,
                                "lines": lines.count])
         return joined
+    }
+
+    private static let iconPrefixKeep: Set<String> = [
+        "a", "i", "an", "to", "go", "do", "my", "no", "ok", "hi", "oh", "so", "we", "he",
+        "me", "be", "up", "in", "on", "of", "or", "is", "it", "at", "by", "us", "if", "as",
+        "mr", "ms", "dr", "st", "jr", "sr", "mx", "la", "el", "de", "lo", "los", "las"]
+
+    /// One reading line, cleaned: button hints trimmed from both ends,
+    /// and a one- or two-character token in front of a short label
+    /// dropped when it is not a word ("1 Help", "Wi Settings",
+    /// "m Game", "• Store", "[6] Photo Studio"). An all-hint line
+    /// becomes empty and is skipped.
+    static func cleanReadingLine(_ line: String) -> String {
+        var tokens = line.trimmingCharacters(in: .whitespaces)
+            .split(whereSeparator: { $0 == " " || $0 == "\t" }).map(String.init)
+        let isHint: (String) -> Bool = { token in
+            buttonHintTokens.contains(token.lowercased())
+                || !token.contains(where: { $0.isLetter || $0.isNumber })
+        }
+        while let first = tokens.first, isHint(first) { tokens.removeFirst() }
+        while let last = tokens.last, isHint(last) { tokens.removeLast() }
+        // Only in front of a one- or two-word Title-Case name, which
+        // is where the garbled icons appear (PS5 and phone menus:
+        // Help, Settings, Map, Photo Studio). ALL-CAPS game UI keeps
+        // its leading token: "3 AXLES", "5 O'CLOCK SHADOW".
+        let rest = tokens.dropFirst().joined(separator: " ")
+        if tokens.count >= 2, tokens.count <= 3,
+           let first = tokens.first,
+           first.count <= 3,
+           !iconPrefixKeep.contains(first.lowercased()),
+           isIconGarbage(first),
+           isStandaloneLabel(rest),
+           rest.contains(where: { $0.isLowercase }) {
+            tokens.removeFirst()
+        }
+        return tokens.joined(separator: " ")
+    }
+
+    /// What a garbled menu icon reads as: one character ("m", "1",
+    /// "•"), a token with a symbol in it ("#I", "[6]", "®"), two letters
+    /// in lower or mixed case ("Wi", "Ni", "di"), or a digit with a
+    /// lowercase letter ("1i"). Not abbreviations ("DJ", "TV"), not
+    /// "2D"/"3D", not a model year ("'84").
+    static func isIconGarbage(_ token: String) -> Bool {
+        if token.count == 1 { return true }
+        if token.hasPrefix("'") { return false }
+        if token.contains(where: { !$0.isLetter && !$0.isNumber }) { return true }
+        let letters = token.filter { $0.isLetter }
+        let digits = token.filter { $0.isNumber }
+        if digits.isEmpty {
+            return letters.count == 2 && !letters.allSatisfy { $0.isUppercase }
+        }
+        return !letters.isEmpty && letters.allSatisfy { $0.isLowercase }
+    }
+
+    /// A short source with no profanity in it whose translation is
+    /// nothing but a curse: OCR scraps ("THIEVES", "CHUCKO", "gurt",
+    /// "StOLLO") came back as 「クソッ！」 (supervision 2026-11-28 (Sat)
+    /// 20:39, 20:54, 21:09). The source is shown instead.
+    static func isSpuriousProfanity(source: String, translation: String) -> Bool {
+        let words = source.split(separator: " ")
+        guard words.count <= 3 else { return false }
+        let lower = source.lowercased()
+        if ["fuck", "shit", "damn", "crap", "hell", "bitch", "ass"].contains(where: { lower.contains($0) }) {
+            return false
+        }
+        let core = translation.trimmingCharacters(
+            in: CharacterSet(charactersIn: "！!？?。、…・ 　ッっー"))
+        return ["クソ", "くそ", "クソくらえ", "ちくしょう", "畜生", "クソが", "クソったれ"].contains(core)
     }
 
     /// A short Title-Case label without punctuation ("Photo Studio",

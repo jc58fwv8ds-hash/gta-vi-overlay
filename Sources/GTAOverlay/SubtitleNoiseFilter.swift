@@ -21,6 +21,25 @@ enum SubtitleNoiseFilter {
         let trimmed = line.trimmingCharacters(in: .whitespaces)
         guard !trimmed.isEmpty, !hasSpeakerLabel(trimmed) else { return false }
         return isDigitMixed(trimmed) || isIrregularCase(trimmed) || isCapsSignage(trimmed)
+            || isDanglingFragment(trimmed)
+    }
+
+    private static let danglingWords: Set<String> = [
+        // Not "on", "in", "at", "to": they end real phrases
+        // ("Come on", "Hold on", "Get in").
+        "the", "a", "an", "of", "and", "with", "for", "my", "your"]
+
+    /// One or two words ending on an article or preposition, with no
+    /// punctuation: a sign or a cut-off scrap, not a line of speech
+    /// ("Make the" -> 「立てよ。」, "Helen the" -> 「ヘレン・ザ・」,
+    /// "lake the", "Hako the"; supervision 2026-11-28 (Sat) 20:39, 21:09).
+    /// A wrapped subtitle's first line carries its speaker label, so
+    /// it never reaches this rule.
+    static func isDanglingFragment(_ line: String) -> Bool {
+        guard isBare(line, maxWords: 2) else { return false }
+        let words = line.split(separator: " ")
+        guard words.count == 2, let last = words.last else { return false }
+        return danglingWords.contains(last.lowercased())
     }
 
     private static func letterTokens(_ line: String) -> [Substring] {

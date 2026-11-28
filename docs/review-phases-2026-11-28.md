@@ -424,3 +424,14 @@ sign-build で TEST_EXIT=0（9/9）・BUILD_EXIT=0・VERIFY_EXIT=0。警告は�
 - 過去ログの複数行ブロックへのユニット分割の試算: 説明文・チュートリアル文は1ユニットに、看板・メニュー（大文字行）は従来どおり行ごとに分かれた。残る弱点: 「Cal's fishing spots / Locating...」のような、文末記号の無いラベルと状態表示は結合される。
 - 未対応（別課題）: 部分状態の吹き出し（19:47:54 の lines=3、「…」で切れた状態）を先に訳してしまう件は、残作業3／5の再表示の課題と合わせて扱う。また店名「QUICK PICKS MINI MART」が崩れたのは、全大文字行が isTokenLine で1語ずつ訳される経路のためとみられる（few-shot は1語ずつの経路には効かない）。次弾の候補。
 - ビルド: TEST_EXIT=0（15件、うち環境変数指定時のみの2件はスキップ）・BUILD_EXIT=0・VERIFY_EXIT=0。新セッション 4EA4465D（PID 52531、19:52:11開始）: video_auth=3／audio_auth=3、1920×1080 settle、input_ready、新規クラッシュなし。
+
+## 2026-11-28（土）21:22 誤訳バッチのコード側対策 C1〜C5（反映済み・目視待ち）
+辞書・few-shot の追加は本人確認待ち（候補一覧 docs/dictionary-candidates-2026-11-28-2120.md、A=読む辞書27件、B=few-shot 16組、未適用）。以下は辞書・few-shot を増やさないコード側の対策。
+- C1（main.swift cleanReadingLine）: 読むモードで翻訳モデルに渡す前に、行の両端のボタン記号（O／X／×／R3／L1 等、記号だけの語）を外す。「BUY X BACK O」の「お前」化、「REMOVE DESTINATION O」など。辞書照合は「元の行→整えた行」の順（「2d view r3」のような項目を壊さないため）。
+- C2（同）: 1〜2語の Title Case の名前の前に付いたアイコン化け（1文字、記号入り、小文字・大小混在の2文字、数字＋小文字。例「3 Help」「Ni Settings」「#I Map」「[6] Photo Studio」「m Game」）を外す。全大文字の行（「3 AXLES」「5 O'CLOCK SHADOW」）、略語（DJ／TV）、年式（'84）、スペイン語の冠詞（La 等）は外さない。過去ログの読む行で再生し、誤って外す例を潰してから入れた。
+- C3（PlamoTranslator.containsForeignScript）: 訳文にラテン文字・かな・漢字・全角以外の文字（アラビア文字等）があれば、その訳を不採用にして再試行・修復経路へ回す。過去ログで該当は「5時ظواهر」1件のみ。
+- C4（isSpuriousProfanity）: 3語以下で罵倒語を含まない原文の訳が罵倒語だけ（クソッ 等）なら、訳の代わりに原文を出し reading_profanity_suppressed を記録。過去ログで該当6件（THIEVES／CHUCKO／gurt／StOLLO／CEAN／FLET）、誤該当なし。
+- C5（SubtitleNoiseFilter.isDanglingFragment）: 字幕で、句読点なしの2語が the／a／an／of／and／with／for／my／your で終わる断片を落とす（Make the／Hake the／Helen the／lake the／Hako the の6件）。on／in／at／to は「Come on」「Hold on」を守るため対象外。
+- テスト: ReadingCleanupTests 4件を追加、swift test 20件（環境変数指定時のみの2件はスキップ）合格。
+- 反映: 新セッション BEAA06FD（21:22:54開始、video_auth=3、字幕・全画面ワーカー稼働）。直前の 431B106D（20:55〜21:22、約27分）はワーカー交換・ストール・自己再起動・クラッシュ 0件。
+- 未着手: C6（「In Spanish:」を台詞の前置きとして扱う）、C7（字幕へのメニュー説明文の混入の遮断）。
