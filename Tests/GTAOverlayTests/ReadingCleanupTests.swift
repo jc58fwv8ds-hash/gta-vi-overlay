@@ -55,4 +55,12 @@ final class ReadingCleanupTests: XCTestCase {
             XCTAssertFalse(SubtitleNoiseFilter.isGarbageLine(line), line)
         }
     }
+
+    func testSpanishCue() {
+        XCTAssertEqual(AppDelegate.normalizeSpanishCue("地元の連中：スペイン語で：運転がクソだな！"),
+                       "地元の連中：（スペイン語）運転がクソだな！")
+        XCTAssertEqual(AppDelegate.normalizeSpanishCue("地元の奴：よし、マジで話そう。スペイン語で：来いよ。"),
+                       "地元の奴：よし、マジで話そう。（スペイン語）来いよ。")
+        XCTAssertEqual(AppDelegate.normalizeSpanishCue("スペイン語で話してくれ"), "スペイン語で話してくれ")
+    }
 }

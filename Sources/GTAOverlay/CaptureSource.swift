@@ -969,6 +969,7 @@ final class CaptureSource: NSObject, InputSource, AVCaptureVideoDataOutputSample
                                 videoSize: CGSize(width: ocrFrame.width, height: ocrFrame.height),
                                 ocrMilliseconds: reply["ocr_ms"] as? Double ?? 0)
                             value.frameAgeMilliseconds = (CACurrentMediaTime() - capturedAt) * 1_000
+                            value.lineBoxes = reply["boxes"] as? [[Double]] ?? []
                             return value
                         }
                         if reply["status"] as? String == "busy" { return blank }

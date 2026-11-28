@@ -41,6 +41,12 @@ struct OCRResult {
     let videoSize: CGSize
     let ocrMilliseconds: Double
     var frameAgeMilliseconds: Double = 0
+    /// Per line, in `text` order: [midX, midY, width, height], frame-
+    /// normalized (Vision coordinates, y up). Recorded to build the
+    /// rule that separates subtitle lines from menu text interleaved
+    /// with them (C7: a weapon-menu warning landed between the two
+    /// lines of Andrew's subtitle, 2026-11-28 (Sat) 20:44:53).
+    var lineBoxes: [[Double]] = []
 }
 
 /// Reuses Vision's request and sequence handler to avoid long-session stalls.
@@ -142,16 +148,20 @@ final class SubtitleOCR {
             }
         }
         let average = lines.isEmpty ? 0 : lines.map(\.1).reduce(0, +) / Float(lines.count)
-        return OCRResult(text: lines.map(\.0).joined(separator: "\n"),
+        var result = OCRResult(text: lines.map(\.0).joined(separator: "\n"),
                          confidence: average, top: lines.map(\.2).max() ?? 0.16,
                          videoSize: CGSize(width: image.width, height: image.height),
                          ocrMilliseconds: (CFAbsoluteTimeGetCurrent() - startedAt) * 1_000)
+        result.lineBoxes = lines.map {
+            [Double($0.3.midX), Double($0.3.midY), Double($0.3.width), Double($0.3.height)]
+        }
+        return result
     }
 
     private static func extractLines(from request: VNRecognizeTextRequest,
                                      region: CGRect,
-                                     japanese: Bool) -> [(String, Float, CGFloat)] {
-        (request.results ?? []).compactMap { observation -> (String, Float, CGFloat)? in
+                                     japanese: Bool) -> [(String, Float, CGFloat, CGRect)] {
+        (request.results ?? []).compactMap { observation -> (String, Float, CGFloat, CGRect)? in
             guard let candidate = observation.topCandidates(1).first,
                   candidate.confidence >= 0.25 else { return nil }
             let text = candidate.string.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -172,7 +182,12 @@ final class SubtitleOCR {
             guard centerY >= 0.055, centerY <= 0.205,
                   observation.boundingBox.midX >= 0.20,
                   observation.boundingBox.midX <= 0.80 else { return nil }
-            return (text, candidate.confidence, topY)
+            let box = observation.boundingBox
+            let frameBox = CGRect(x: region.minX + box.minX * region.width,
+                                  y: region.minY + box.minY * region.height,
+                                  width: box.width * region.width,
+                                  height: box.height * region.height)
+            return (text, candidate.confidence, topY, frameBox)
         }.sorted { $0.2 > $1.2 }
     }
 }

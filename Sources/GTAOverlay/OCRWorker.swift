@@ -186,6 +186,7 @@ func runOCRWorker(kind: String) -> Never {
                     reply["confidence"] = Double(result.confidence)
                     reply["top"] = Double(result.top)
                     reply["ocr_ms"] = result.ocrMilliseconds
+                    reply["boxes"] = result.lineBoxes
                 } else if let screen {
                     let blocks = try screen.recognizeBlocks(image)
                     reply["status"] = "ok"

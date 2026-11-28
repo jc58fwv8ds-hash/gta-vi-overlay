@@ -33,7 +33,7 @@
 | A23 | RETRY CHECKPOINT | チェックポイントから再開 | 「再検問所」 |
 | A24 | 5 O'CLOCK SHADOW | 無精ひげ ★（髪型・ひげメニューの名前。カタカナ「ファイブ・オクロック・シャドウ」も可） | 「5時ظواهر」（アラビア文字混入） |
 | A25 | WAVY SLICK BACK | ウェービー・スリックバック | 「WAVY クソッ 戻る」 |
-| A26 | THIEVES | ★ 場面不明（店名なら「シーヴズ」、一般語なら「泥棒」） | 「クソッ！」 |
+| A26 | THIEVES | シーヴズ（本人決定 2026-11-28（土）21:41） | 「クソッ！」 |
 | A27 | NOTICE | お知らせ | （「お知らせ」で出ているが後続の崩れと一緒に固定化） |
 
 補足: A21／A22 の「1 Help」「Wi Settings」は、アイコンが文字化けして前に付いたもの。辞書に入れても、前の「1」「Wi」が付いたままでは一致しない。これは下の C2（コード側）で外す。
@@ -54,7 +54,7 @@
 | B5 | Round one! Round one! | 1回戦！1回戦！ | 「1羽目！」（その後は正しく出ており、訳ブレ） |
 | B6 | I went through the trainin'. | 訓練は受けたさ。 | 「電車に揺られてた」 |
 | B7 | They ran that in the sandbox. All these babies shoot true. | 戦地で使われてた代物だ。どれもまっすぐ飛ぶぜ。★ | 「砂場で投げた」「マジで撃つ」 |
-| B8 | It's got real stoppin' power. | 本物の制圧力がある。★（「威力」も可） | 「制動力」 |
+| B8 | It's got real stoppin' power. | 本物のストッピングパワーがある。（本人決定 2026-11-28（土）21:41: ストッピングパワーは普通に使うのでそのまま） | 「制動力」 |
 | B9 | You need somethin' that runs clean. | 足がつかないやつが要るだろ。 | 「きれいなやつ」 |
 | B10 | That shit you pulled with Donnie. | ドニー相手にやらかしたあの件か。 | 「一緒に引いた」 |
 | B11 | You wanna lay your head here? | ここに泊まりたいのか？ | 「頭を垂れたいのか？」 |

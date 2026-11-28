@@ -435,3 +435,11 @@ sign-build で TEST_EXIT=0（9/9）・BUILD_EXIT=0・VERIFY_EXIT=0。警告は�
 - テスト: ReadingCleanupTests 4件を追加、swift test 20件（環境変数指定時のみの2件はスキップ）合格。
 - 反映: 新セッション BEAA06FD（21:22:54開始、video_auth=3、字幕・全画面ワーカー稼働）。直前の 431B106D（20:55〜21:22、約27分）はワーカー交換・ストール・自己再起動・クラッシュ 0件。
 - 未着手: C6（「In Spanish:」を台詞の前置きとして扱う）、C7（字幕へのメニュー説明文の混入の遮断）。
+
+## 2026-11-28（土）21:44 承認済み辞書・few-shot の適用、C6、C7（計測段階）（反映済み・目視待ち）
+- 本人承認（21:41）: docs/dictionary-candidates-2026-11-28-2120.md の A・B を案のとおり適用。変更は B8「本物のストッピングパワーがある。」と A26 THIEVES「シーヴズ」、★の残りは第一案（LONGARMS→長物、SELF DEFENSE→護身用、IN HAND→手持ち、5 O'CLOCK SHADOW→無精ひげ、B7 案どおり、Secret Stash→秘密の隠し場所！）。
+  - 読む辞書 reading-terms.json: 178→205件（27件追加、既存キーとの衝突なし。変更前を reading-terms.json.bak-20261128-2142 に退避）。
+  - few-shot（PlamoTranslator.swift）: 33→49組（B1〜B16）。
+- C6「In Spanish:」: 実ログでは「地元の連中：スペイン語で：運転がクソだな！」とコロンが二重になり、「スペイン語で」が話者名のように読める形だった。訳文の「スペイン語で：」を前置き「（スペイン語）」に置き換え（normalizeSpanishCue）、行頭の「In Spanish:」は話者名の統一対象から外した。
+- C7（字幕へのメニュー文の混入）: 20:44:53 の実例は、武器メニューの警告文「Equipping this weapon will permanently discard…」が Andrew の2行字幕の**間**に並べられて訳に混ざったもの。文字列だけでは安全に見分けられないため、まず字幕OCRの各行の位置と大きさ（中心x・中心y・幅・高さ）を記録するようにした（OCRResult.lineBoxes、ワーカー経由も含む。ocr_frame の boxes は2行以上のときだけ記録）。実データが集まったら、字幕行と高さや中心位置が違う行を落とす規則を決める。
+- テスト: 21件（環境変数指定時のみの2件はスキップ）合格。TEST_EXIT=0・BUILD_EXIT=0・VERIFY_EXIT=0。新セッション 6E29C2B4（21:44:51開始、video_auth=3、両ワーカー稼働）。

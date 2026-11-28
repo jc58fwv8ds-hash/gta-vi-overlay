@@ -675,7 +675,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
                                         "ocr_ms": result.ocrMilliseconds,
                                         "frame_age_ms": result.frameAgeMilliseconds,
                                         "frame_width": result.videoSize.width,
-                                        "frame_height": result.videoSize.height])
+                                        "frame_height": result.videoSize.height,
+                                        "boxes": result.lineBoxes.count >= 2
+                                            ? result.lineBoxes.map { $0.map { ($0 * 1000).rounded() / 1000 } }
+                                            : []])
             // While recording with the mute option on, detection and
             // translation pause entirely: the recording keeps the game's
             // own picture and sound, and the CPU stays free for encoding.
@@ -977,9 +980,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
                         self.processNextTranslation()
                         return
                     }
-                    let translation = self.unifySpeakerLabels(source: job.text,
-                                                               translation: rawTranslation,
-                                                               jobID: job.id)
+                    let translation = Self.normalizeSpanishCue(
+                        self.unifySpeakerLabels(source: job.text,
+                                                translation: rawTranslation,
+                                                jobID: job.id))
                     // The translation exists from here on, whether
                     // or not it ends up on screen (review: keep
                     // translated and displayed as separate metrics).
@@ -1226,6 +1230,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         return translatedLines.joined(separator: "\n")
     }
 
+    /// The game's "In Spanish:" cue comes back as 「スペイン語で：」, a
+    /// second colon right after the speaker's that reads like another
+    /// name (「地元の連中：スペイン語で：運転がクソだな！」). It is
+    /// rendered as a bracketed cue instead: 「地元の連中：（スペイン語）運転がクソだな！」 (C6).
+    static func normalizeSpanishCue(_ translation: String) -> String {
+        translation.replacingOccurrences(
+            of: #"スペイン語で\s*[：:]\s*"#, with: "（スペイン語）",
+            options: .regularExpression)
+    }
+
     /// The English speaker label at the start of a source line, if any
     /// ("Manager" in "Manager: Please...", also after a "- " marker).
     private static func speakerLabel(of line: String) -> String? {
@@ -1233,6 +1247,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         if text.hasPrefix("- ") { text = String(text.dropFirst(2)) }
         guard let colon = text.range(of: ": ") else { return nil }
         let label = String(text[text.startIndex..<colon.lowerBound])
+        // "In Spanish:" is a cue in front of the line, not a speaker
+        // (C6, 2026-11-28 (Sat)): it must not claim a name slot.
+        if label.lowercased() == "in spanish" { return nil }
         guard !label.isEmpty, label.count <= 24,
               label.range(of: #"^[A-Za-z0-9][A-Za-z0-9 .'-]*$"#, options: .regularExpression) != nil
         else { return nil }
