@@ -96,6 +96,13 @@ final class ReadingPanel: NSWindow {
         // Screen order: top first (Vision y grows upward), then left to
         // right within a row (note 0108: the phone's first message was
         // listed near the bottom of the panel).
+        // Scraps whose translation came back empty ("J26 4B7", "PaL!",
+        // "COOP") are left out rather than listed as failures; a longer
+        // block that failed is still listed (note 0154).
+        let blocks = blocks.filter { block in
+            !(block.translation.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+              && block.source.split(whereSeparator: { $0 == " " || $0 == "\n" }).count <= 2)
+        }
         let ordered = blocks.sorted { a, b in
             if abs(a.bounds.maxY - b.bounds.maxY) > 0.015 { return a.bounds.maxY > b.bounds.maxY }
             return a.bounds.minX < b.bounds.minX

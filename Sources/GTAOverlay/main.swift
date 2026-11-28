@@ -3147,6 +3147,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
                 // Social-media handles, intact or OCR-split
                 // ("@have a.vice day", note 0039).
                 || trimmed.hasPrefix("@")
+                // Distances ("1.40 km" lost its unit, note 0154).
+                || trimmed.range(of: #"^\d+([.,]\d+)?\s?(km|m|mi|ft|kg|lb|%)$"#,
+                                 options: [.regularExpression, .caseInsensitive]) != nil
             if let term = Self.lookupReadingTerm(rawTrimmed) ?? Self.lookupReadingTerm(trimmed)
                 ?? Self.translateButtonRow(trimmed) ?? (priceOnly ? trimmed : nil) {
                 openUnit = nil
@@ -3311,6 +3314,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         // article ("ED AT", "IPPED AT" from "DROPPED AT", note 0009).
         if tokens.count == 2,
            ["at", "the", "of", "to", "in", "on", "for", "with", "and"].contains(tokens[1].lowercased()) {
+            return ""
+        }
+        // ...and two words starting on one ("TO GET", note 0154).
+        if tokens.count == 2, tokens[0] == tokens[0].uppercased(),
+           ["to", "of", "the", "and", "for", "with"].contains(tokens[0].lowercased()) {
             return ""
         }
         // Non-ASCII letters stuck to the end of a number are OCR

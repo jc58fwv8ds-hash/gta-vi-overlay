@@ -262,5 +262,29 @@
   {
     "from": "jacks you with",
     "to": "pumps you up with"
+  },
+  {
+    "from": "i'm good.",
+    "to": "i'm fine."
+  },
+  {
+    "from": "i'm good,",
+    "to": "i'm fine,"
+  },
+  {
+    "from": "i'm good!",
+    "to": "i'm fine!"
+  },
+  {
+    "from": "im good.",
+    "to": "i'm fine."
+  },
+  {
+    "from": "bailed me out",
+    "to": "helped me out"
+  },
+  {
+    "from": "lmk",
+    "to": "let me know"
   }
 ]

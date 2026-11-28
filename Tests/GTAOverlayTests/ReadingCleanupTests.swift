@@ -194,4 +194,14 @@ final class ReadingCleanupTests: XCTestCase {
         XCTAssertEqual(ReadingTranslationCache.key("another ounce of bitch leaves my body."),
                        ReadingTranslationCache.key("Another ounce of  bitch leaves my body"))
     }
+
+    /// Note 0154.
+    func testNote0154() {
+        XCTAssertEqual(AppDelegate.cleanReadingLine("TO GET"), "")
+        let blocks = [
+            ScreenOCR.Block(text: "or any Ammu-", bounds: CGRect(x: 0.2, y: 0.50, width: 0.2, height: 0.03)),
+            ScreenOCR.Block(text: "Nation • ahead of a job.", bounds: CGRect(x: 0.2, y: 0.45, width: 0.25, height: 0.03)),
+        ]
+        XCTAssertEqual(ScreenOCR.mergeSentenceBlocks(blocks).map(\.text), ["or any Ammu-Nation • ahead of a job."])
+    }
 }

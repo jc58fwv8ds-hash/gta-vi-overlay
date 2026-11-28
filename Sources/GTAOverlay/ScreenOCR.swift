@@ -298,8 +298,12 @@ final class ScreenOCR {
                 let overlap = min(last.bounds.maxX, block.bounds.maxX)
                     - max(last.bounds.minX, block.bounds.minX)
                 let narrower = min(last.bounds.width, block.bounds.width)
+                // A hyphen at the end continues the word on the next
+                // line ("or any Ammu-" / "Nation • ahead of a job.",
+                // note 0154).
                 let flowsOn = (block.text.first?.isLowercase ?? false)
                     || last.text.split(separator: " ").count >= 5
+                    || last.text.hasSuffix("-")
                 if gap >= -0.005, gap <= 0.02,
                    narrower > 0, overlap >= 0.5 * narrower,
                    !endsSentence(last.text),
@@ -334,7 +338,8 @@ final class ScreenOCR {
             let partner = merged.indices.filter { other in
                 guard other != index else { return false }
                 let lower = merged[other]
-                guard lower.text.first?.isLowercase ?? false, !isCapsLabel(lower.text) else { return false }
+                guard (lower.text.first?.isLowercase ?? false) || upper.text.hasSuffix("-"),
+                      !isCapsLabel(lower.text) else { return false }
                 let gap = upper.bounds.minY - lower.bounds.maxY
                 let overlap = min(upper.bounds.maxX, lower.bounds.maxX)
                     - max(upper.bounds.minX, lower.bounds.minX)
@@ -345,9 +350,10 @@ final class ScreenOCR {
             }
             if let other = partner {
                 let lower = merged[other]
+                let upperText = upper.text.replacingOccurrences(of: "\n", with: " ")
                 merged[index] = Block(
-                    text: upper.text.replacingOccurrences(of: "\n", with: " ")
-                        + " " + lower.text.replacingOccurrences(of: "\n", with: " "),
+                    text: (upperText.hasSuffix("-") ? upperText : upperText + " ")
+                        + lower.text.replacingOccurrences(of: "\n", with: " "),
                     bounds: upper.bounds.union(lower.bounds))
                 merged.remove(at: other)
                 if other < index { index -= 1 }
