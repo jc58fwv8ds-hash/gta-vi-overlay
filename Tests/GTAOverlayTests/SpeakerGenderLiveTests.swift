@@ -38,7 +38,9 @@ final class SpeakerGenderLiveTests: XCTestCase {
             .appendingPathComponent("Models/plamo-3-translate-0.8b-gguf/plamo-3-translate-0.8b-Q4_K_M.gguf")
         let translator = PlamoTranslator(modelURL: model)
         for line in ["M7: 401K, medical, the works!", "Manager: We got a 401K plan and dental.",
-                     "You still paying into your 401K?"] {
+                     "You still paying into your 401K?",
+                     "Seafront dive bar in Key Lento, popular with fishermen and locals.",
+                     "A dive bar on the edge of town."] {
             print("K401_LIVE \(line) => \(try await translator.translate(line))")
         }
     }

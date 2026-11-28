@@ -128,4 +128,31 @@ final class ReadingCleanupTests: XCTestCase {
         XCTAssertEqual(AppDelegate.cleanReadingLine("Café Olé"), "Café Olé")
         XCTAssertTrue(AppDelegate.isSpuriousProfanity(source: "SURDAS", translation: "クソッ"))
     }
+
+    /// Notes 2339 / 2354 / 0009 (code side).
+    func testNote0009() {
+        XCTAssertEqual(AppDelegate.cleanReadingLine("•O PROTEIN SHAKE"), "PROTEIN SHAKE")
+        XCTAssertEqual(AppDelegate.cleanReadingLine("Hi Settings"), "Settings")
+        XCTAssertEqual(AppDelegate.cleanReadingLine("Photo Studio di Settings"), "Photo Studio / Settings")
+        XCTAssertEqual(AppDelegate.cleanReadingLine("ED AT"), "")
+        XCTAssertEqual(AppDelegate.cleanReadingLine("IPPED AT"), "")
+        XCTAssertEqual(AppDelegate.cleanReadingLine("Hi there"), "Hi there")
+        XCTAssertTrue(AppDelegate.isGarbledPrice("$Ч,660"))
+        XCTAssertFalse(AppDelegate.isGarbledPrice("$ABC"))
+        XCTAssertEqual(AppDelegate.translateButtonRow("SELECT X BACK"), "選択 X 戻る")
+    }
+
+    /// Lines from notes 2339 / 2354 / 0009 against the live dictionary file.
+    func testNote0009AgainstDictionary() {
+        func resolve(_ raw: String) -> String {
+            let cleaned = AppDelegate.cleanReadingLine(raw)
+            return AppDelegate.lookupTermForTest(cleaned) ?? AppDelegate.translateButtonRow(cleaned) ?? "<model> \(cleaned)"
+        }
+        for raw in ["E REMOVE X EXIT O", "A CLOSE", "PUT DOWN O", "PUT DOWN C", "HIDE TEXT A", "SHOOT R2",
+                    "› × TURN OFF", "Photo Studio di Settings", "[•] Photo Studio di Settings", "Hi Settings",
+                    "LOTTERY", "Juega hoy", "• HOT DOG", "THE RUSTY ANCHOR", "JOYERIA", "EMPEÑOS",
+                    "ZEKES GADGETS", "¡TIEMPO DE CERVEZA!", "SO •", "$Ч,660"] {
+            print("RESOLVE \(raw) => \(resolve(raw))")
+        }
+    }
 }

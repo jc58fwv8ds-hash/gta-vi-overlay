@@ -3047,6 +3047,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         // the 21:2x candidate list): the model read a trailing "O"
         // (circle button) as 「お前」 and a garbled icon as a verb
         // ("Wi Settings" -> 「設定をいじれ。」).
+        // A name that wraps over lines ("DIRTY SOUTH" / "CLASSICS",
+        // note 0009) is looked up as a whole first.
+        let wholeBlock = text.components(separatedBy: .newlines)
+            .map { Self.cleanReadingLine($0) }.filter { !$0.isEmpty }.joined(separator: " ")
+        if text.contains("\n"), let term = Self.lookupReadingTerm(wholeBlock) {
+            logger.record("reading_block_translated",
+                          fields: ["source": String(text.prefix(300)), "translation": term,
+                                   "fixed_lines": 1, "lines": 1])
+            return term
+        }
         let rawLines = text.components(separatedBy: .newlines)
         let lines = rawLines.map(Self.cleanReadingLine)
         var fixed: [Int: String] = [:]
@@ -3069,7 +3079,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             let rawTrimmed = rawLines[index].trimmingCharacters(in: .whitespacesAndNewlines)
             // Amounts need no translation (and the model turned
             // "$1,153 / $3,024" into one 「3,024ドル」, note 2241).
-            let priceOnly = trimmed.split(separator: " ").allSatisfy { Self.isPriceToken(String($0)) }
+            // Garbled amounts ("$Ч,660") and bare one- or two-letter
+            // lines ("SO" -> 「というわけで」) are shown as they are
+            // (note 0009).
+            let priceOnly = trimmed.split(separator: " ").allSatisfy {
+                Self.isPriceToken(String($0)) || Self.isGarbledPrice(String($0))
+            } || (trimmed.count <= 2 && !trimmed.contains(" "))
             if let term = Self.lookupReadingTerm(rawTrimmed) ?? Self.lookupReadingTerm(trimmed)
                 ?? Self.translateButtonRow(trimmed) ?? (priceOnly ? trimmed : nil) {
                 openUnit = nil
@@ -3208,18 +3223,33 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         var tokens = line.trimmingCharacters(in: .whitespaces)
             .split(whereSeparator: { $0 == " " || $0 == "\t" }).map(String.init)
         let isHint: (String) -> Bool = { token in
-            buttonHintTokens.contains(token.lowercased())
-                || !token.contains(where: { $0.isLetter || $0.isNumber })
+            if buttonHintTokens.contains(token.lowercased()) { return true }
+            if !token.contains(where: { $0.isLetter || $0.isNumber }) { return true }
+            // A bullet or bracket glued to a button letter ("•O", "(L3").
+            let core = String(token.filter { $0.isLetter || $0.isNumber }).lowercased()
+            return core.count < token.count && buttonHintTokens.contains(core)
         }
         while let first = tokens.first, isHint(first) { tokens.removeFirst() }
         while let last = tokens.last, isHint(last) { tokens.removeLast() }
         // A stroke-shaped icon read as "I", "II", "l" or "|" in front
         // of a known menu label ("I Settings" -> 「秘密の隠し場所！」,
         // "II Map"; notes 2215, 2223). "I" is otherwise kept as a word.
-        if tokens.count >= 2, let first = tokens.first,
+        // Generalised (note 0009): any one- or two-character token in
+        // front of a single known menu label ("Hi Settings" ->
+        // 「おい、設定」) — two-token lines like that are not sentences.
+        if tokens.count == 2, let first = tokens.first, first.count <= 2,
+           lookupReadingTerm(tokens[1]) != nil {
+            tokens.removeFirst()
+        } else if tokens.count >= 2, let first = tokens.first,
            first.count <= 2, first.allSatisfy({ "Il|1".contains($0) }),
            lookupReadingTerm(tokens.dropFirst().joined(separator: " ")) != nil {
             tokens.removeFirst()
+        }
+        // Fragments of a cut line: two words ending on a preposition or
+        // article ("ED AT", "IPPED AT" from "DROPPED AT", note 0009).
+        if tokens.count == 2,
+           ["at", "the", "of", "to", "in", "on", "for", "with", "and"].contains(tokens[1].lowercased()) {
+            return ""
         }
         // Non-ASCII letters stuck to the end of a number are OCR
         // residue ("305-555-0156îŚ", note 2317).
@@ -3233,8 +3263,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         // ("#I Map m Game" -> 「俺はゲームのマップを……」, note 2317):
         // garbled icon tokens between short Title-Case names split the
         // line into separate labels.
-        if tokens.count >= 4, tokens.count <= 8,
-           tokens.filter({ isIconGarbage($0) && !iconPrefixKeep.contains($0.lowercased()) }).count >= 2 {
+        // One garbled token BETWEEN names is enough once the leading
+        // icon has already been trimmed ("Photo Studio di Settings").
+        if tokens.count >= 3, tokens.count <= 8,
+           tokens.dropFirst().dropLast().contains(where: { isIconGarbage($0) && !iconPrefixKeep.contains($0.lowercased()) }) {
             var labels: [String] = []
             var current: [String] = []
             for token in tokens {
@@ -3277,6 +3309,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             tokens.removeFirst()
         }
         return tokens.joined(separator: " ")
+    }
+
+    /// An amount with one misread character ("$Ч,660").
+    static func isGarbledPrice(_ token: String) -> Bool {
+        guard let first = token.first, "$€£".contains(first) else { return false }
+        let odd = token.dropFirst().filter { !($0.isNumber || ",.".contains($0)) }
+        return odd.count <= 1 && token.contains(where: { $0.isNumber })
     }
 
     /// A number or an amount ("$1,153", "3,024", "€", "12%").
@@ -3335,7 +3374,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
                 guard flush() else { return nil }
                 out.append(token)
             } else {
-                guard token == token.uppercased() else { return nil }
                 phrase.append(token)
             }
         }
@@ -3433,6 +3471,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         return unit + " " + next
     }
 
+    /// Test access to the dictionary lookup.
+    static func lookupTermForTest(_ line: String) -> String? { lookupReadingTerm(line) }
+
     /// Button glyphs OCR reads beside a label ("X SET DESTINATION",
     /// "2D VIEW R3", "⊗ EXIT"). They are not part of the term.
     private static let buttonHintTokens: Set<String> = [
@@ -3455,13 +3496,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         guard !tokens.isEmpty else { return nil }
         let trimmedKey = tokens.joined(separator: " ")
             .trimmingCharacters(in: CharacterSet.punctuationCharacters)
-        guard trimmedKey != key else { return nil }
-        if let term = readingTerms[trimmedKey] { return term }
+        // (This used to return nil when trimming changed nothing, which
+        // skipped the one-letter fallbacks below: "ADD MARKER C",
+        // "PUT DOWN C", "HIDE TEXT A" never reached them.)
+        if trimmedKey != key, let term = readingTerms[trimmedKey] { return term }
         // A trailing one-letter scrap is a misread button glyph
         // ("ADD MARKER C" came back empty once, note 2259).
         let parts = trimmedKey.split(separator: " ")
-        if parts.count >= 2, let last = parts.last, last.count == 1 {
-            return readingTerms[parts.dropLast().joined(separator: " ")]
+        if parts.count >= 2, let last = parts.last, last.count == 1,
+           let term = readingTerms[parts.dropLast().joined(separator: " ")] {
+            return term
+        }
+        // A leading one-letter scrap too ("A CLOSE" -> 「閉まった」,
+        // "E REMOVE", notes 2339 / 0009).
+        if parts.count >= 2, let first = parts.first, first.count == 1 {
+            return readingTerms[parts.dropFirst().joined(separator: " ")]
         }
         return nil
     }

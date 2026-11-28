@@ -597,7 +597,10 @@ final class PlamoTranslator {
             // Supervisor note 2317 / user 2330: "401K" (retirement plan)
             // was rendered as an amount, 「40万1千ドル」.
             ["role": "user", "content": "401K, medical, the works!"],
-            ["role": "assistant", "content": "401K、医療保険、全部込みだ！"]
+            ["role": "assistant", "content": "401K、医療保険、全部込みだ！"],
+            // Supervisor note 2354: "dive bar" came back as 「回転ドアバー」.
+            ["role": "user", "content": "Seafront dive bar in Key Lento."],
+            ["role": "assistant", "content": "キー・レントにある海辺の場末のバー。"]
         ]
         request.httpBody = try JSONSerialization.data(withJSONObject: [
             "model": "plamo-3-translate",

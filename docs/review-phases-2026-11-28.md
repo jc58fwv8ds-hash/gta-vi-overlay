@@ -538,3 +538,23 @@ sign-build で TEST_EXIT=0（9/9）・BUILD_EXIT=0・VERIFY_EXIT=0。警告は�
 - 401K（字幕）: 本人の判断で few-shot に1組追加（50組目）: 「401K, medical, the works!」→「401K、医療保険、全部込みだ！」。実機サーバーで、例文以外の文でも 401K のまま訳されることを確認（「We got a 401K plan and dental.」→「店長：401Kプランと歯科保険に入ってるぜ。」、「You still paying into your 401K?」→「まだ401Kに払ってるのか？」）。プロンプトの増分は約30トークン。
 - 字幕プレートと英語字幕の間隔（所見）: プレートの下端は英語字幕のOCR上端から約2pt上で、OCRの上端は字の上端より少し低く出るため英語がプレートの縁に透けていた。間隔を「8pt＋映像の高さの1.2%」に広げた（プレビュー窓で約16pt）。
 - テスト36件（環境変数指定時のみの4件はスキップ）合格。新セッション（00:03:15開始）。
+
+## 2026-11-29（日）00:30 監督ノート2354・2339・0009 の誤訳バッチ（反映済み・目視待ち）
+適用順は 0009 の指示どおり 2354 → 2339 → 新規。
+
+### 辞書（reading-terms.json 250→278件、変更前を reading-terms.json.bak-20261129-0015 に退避）
+- 2354: LOTTERY→宝くじ、LOTTERY TICKETS→宝くじ券、Juega hoy→今日プレイ、TURN OFF→オフにする、¡TIEMPO DE CERVEZA!→ビールの時間だ！（「!」なしの形も）、HOT DOG→ホットドッグ、THE RUSTY ANCHOR／RUSTY ANCHOR→ラスティ・アンカー（**既存の RUSTY ANCHOR→ラスティーアンカー を上書き**）、SHOOT→撃つ（「SHOOT R2」はボタン記号を外して一致）、SAVED HEADWEAR→保存済みのヘッドウェア、CIRCOLOCO RECORDS RADIO→CIRCOLOCO レコード ラジオ、HIDE TEXT→テキストを隠す、PUT DOWN→置く。
+- 2339: JOYERIA／JOYERÍA→ジュエリー、EMPEÑOS→質屋、ZEKES GADGETS／ZEKE'S GADGETS→ズィークス・ガジェッツ、ZEKES→ズィークス。
+- 0009: I DROPPED AT THE RUSTY ANCHOR→ラスティ・アンカーで降ろした、DIRTY SOUTH CLASSICS→ダーティ・サウス・クラシックス、DIRTY SOUTH→ダーティ・サウス、GREEN LIGHT→グリーン・ライト、LORDE→ロード、PATRIOT BEER→パトリオット・ビール、PROTEIN SHAKE→プロテインシェイク、RAINÉ WATER／RAINE WATER→レイネ・ウォーター。
+- 見送り（要確認のまま）: LOGGER（ブロガー）、Retread（再訓練）。文脈が不明で断定できないため。
+### few-shot（50→51組）
+- 「Seafront dive bar in Key Lento.」→「キー・レントにある海辺の場末のバー。」。実機サーバーで、例文以外の「A dive bar on the edge of town.」→「街外れの場末のバー。」も確認。
+### コード側
+- **2259 の修正の不発を発見・修正**: 辞書照合で、両端のボタン記号を外しても形が変わらない行は途中で照合を打ち切っていたため、2259 で入れた「末尾の1文字を外して再照合」（ADD MARKER C）が一度も効いていなかった。打ち切りを外し、あわせて**先頭の1文字**を外す再照合も追加（「A CLOSE」→閉じる、「E REMOVE X EXIT O」→「取り除く X 閉じる」、「PUT DOWN C」→置く、「HIDE TEXT A」→テキストを隠す）。
+- ボタン行の処理は Title Case の語句も対象に（各語句が辞書にあることは引き続き必須）。
+- 記号の付いたボタン記号（「•O」「(L3」）もボタン記号として外す（「•O PROTEIN SHAKE」の行が落ちていた）。
+- 1〜2文字の語＋既知のメニュー語1語の2語の行は、前の語を外す（「Hi Settings」→設定）。名前の間に挟まったアイコン化けは1個でも区切りとして扱う（「[•] Photo Studio di Settings」→「フォトスタジオ / 設定」）。
+- 2語で前置詞・冠詞で終わる断片（「ED AT」「IPPED AT」）は訳さない。
+- 1文字だけ化けた金額（「$Ч,660」）と、1〜2文字だけの行（「SO」→「というわけで」）は翻訳に回さず原文のまま（チップは出ない）。
+- 複数行にまたがる名前（「DIRTY SOUTH / CLASSICS」「I DROPPED AT / THE RUSTY ANCHOR」）は、ブロック全体をつなげた形でまず辞書を引く。
+- テスト38件（環境変数指定時のみの4件はスキップ）合格。新セッション（00:30:00開始）。
