@@ -326,7 +326,12 @@ final class ScreenOCR {
         while index < merged.count {
             let upper = merged[index]
             guard !endsSentence(upper.text), !isCapsLabel(upper.text) else { index += 1; continue }
-            let partner = merged.indices.first { other in
+            // The CLOSEST block below, not the first in list order: with
+            // a four-line phone bubble the first match was two lines
+            // down, and lines 1+3 and 2+4 were joined into two broken
+            // halves (note 0108, "Mandy's rent just came / you could
+            // charm her, you").
+            let partner = merged.indices.filter { other in
                 guard other != index else { return false }
                 let lower = merged[other]
                 guard lower.text.first?.isLowercase ?? false, !isCapsLabel(lower.text) else { return false }
@@ -335,6 +340,8 @@ final class ScreenOCR {
                     - max(upper.bounds.minX, lower.bounds.minX)
                 let narrower = min(upper.bounds.width, lower.bounds.width)
                 return gap >= -0.005 && gap <= 0.06 && narrower > 0 && overlap >= 0.5 * narrower
+            }.min { a, b in
+                (upper.bounds.minY - merged[a].bounds.maxY) < (upper.bounds.minY - merged[b].bounds.maxY)
             }
             if let other = partner {
                 let lower = merged[other]

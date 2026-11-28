@@ -181,6 +181,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private var lastDisplayAt = Date.distantPast
     private var captureAlertShown = false
     private var autoReadEmptyStreak = 0
+    /// All text blocks of the latest instruction scan (chip obstacles).
+    private var instructionObstacles: [CGRect] = []
     private var autoReadShownTexts: Set<String> = []
     private var pendingAutoReadTexts: Set<String> = []
 
@@ -2336,6 +2338,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
                 self.instructionBusy = false
                 self.instructionBusySince = nil
                 self.revalidateReadingChips(screenFingerprint: screenFingerprint)
+                self.instructionObstacles = blocks.map(\.bounds)
                 self.handleInstructionCandidate(blocks: candidates,
                                                 videoSize: videoSize)
             }
@@ -2469,7 +2472,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
                 }
                 self.instructionShownText = text
                 self.instructionTranslatingText = ""
-                self.instructionOverlay?.show(blocks: results, videoSize: videoSize)
+                self.instructionOverlay?.show(blocks: results, videoSize: videoSize,
+                                              obstacles: self.instructionObstacles)
                 self.instructionOverlayShown = true
                 self.alignOverlay()
                 self.logger.record(

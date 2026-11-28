@@ -155,4 +155,19 @@ final class ReadingCleanupTests: XCTestCase {
             print("RESOLVE \(raw) => \(resolve(raw))")
         }
     }
+
+    /// Note 0108: a four-line bubble, one block per line, must join in order.
+    func testBubbleLinesJoinInOrder() {
+        let lines = ["Mandy's rent just came", "through. See that? I knew",
+                     "you could charm her, you", "salty dog!"]
+        let geometry = lines.enumerated().map { index, text in
+            ScreenOCR.Block(text: text, bounds: CGRect(x: 0.40, y: 0.70 - Double(index) * 0.035,
+                                                       width: 0.25, height: 0.03))
+        }
+        // Reading order that does not follow the lines (as on the phone).
+        let blocks = [geometry[0], geometry[2], geometry[1], geometry[3]]
+        let merged = ScreenOCR.mergeSentenceBlocks(blocks)
+        XCTAssertEqual(merged.map(\.text),
+                       ["Mandy's rent just came through. See that? I knew you could charm her, you salty dog!"])
+    }
 }

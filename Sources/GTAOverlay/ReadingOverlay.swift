@@ -28,15 +28,19 @@ final class ReadingOverlayWindow: NSPanel {
     /// Shows one chip per block whose translation differs from its
     /// source. Bounds are normalized Vision coordinates (y up), the
     /// same space ScreenOCR returns.
+    /// `obstacles`: every text block on the screen when the caller has
+    /// them (the instruction chips only carried their own candidates, so
+    /// a prompt chip could be drawn over other English on screen —
+    /// note 0108). Defaults to the blocks being shown.
     func show(blocks: [(source: String, translation: String, bounds: CGRect)],
-              videoSize: CGSize) {
+              videoSize: CGSize, obstacles: [CGRect]? = nil) {
         labelsView.items = blocks.compactMap { block in
             let translation = block.translation.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !translation.isEmpty, translation != block.source else { return nil }
             return (bounds: block.bounds, translation: translation, source: block.source)
         }
         labelsView.videoSize = videoSize
-        labelsView.obstacleBounds = blocks.map(\.bounds)
+        labelsView.obstacleBounds = (obstacles ?? []) + blocks.map(\.bounds)
         labelsView.needsDisplay = true
         orderFrontRegardless()
     }

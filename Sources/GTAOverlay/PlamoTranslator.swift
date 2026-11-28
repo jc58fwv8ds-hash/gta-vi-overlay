@@ -600,7 +600,11 @@ final class PlamoTranslator {
             ["role": "assistant", "content": "401K、医療保険、全部込みだ！"],
             // Supervisor note 2354: "dive bar" came back as 「回転ドアバー」.
             ["role": "user", "content": "Seafront dive bar in Key Lento."],
-            ["role": "assistant", "content": "キー・レントにある海辺の場末のバー。"]
+            ["role": "assistant", "content": "キー・レントにある海辺の場末のバー。"],
+            // Note 0108: the name Cal was read as part of a verb
+            // (「次はセンド・カルを。」).
+            ["role": "user", "content": "Send Cal next time."],
+            ["role": "assistant", "content": "次はカルを寄こしてくれ。"]
         ]
         request.httpBody = try JSONSerialization.data(withJSONObject: [
             "model": "plamo-3-translate",
