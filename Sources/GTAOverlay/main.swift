@@ -336,6 +336,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private var collectionToggle: NSButton?
     private var collectionStatus: NSTextField?
     private var collectionMode = false
+    private var lastGarbageFrameLogAt: Date = .distantPast
     private var collectedLines = 0
     private var corpusHandle: FileHandle?
     /// The date stamp of the file corpusHandle writes to; a
@@ -651,8 +652,31 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             // While recording with the mute option on, detection and
             // translation pause entirely: the recording keeps the game's
             // own picture and sound, and the CPU stays free for encoding.
+            // Garbage lines are stripped BEFORE change detection
+            // (remaining task 3, live 2026-11-28 (Sat) 19:38:58).
+            // Signage above the subtitle reads a little differently
+            // every frame; while it was part of the detector's input,
+            // each jitter counted as a new subtitle and the same
+            // dialogue line was retranslated and redisplayed six
+            // times in three seconds. Collection mode reads Japanese
+            // and keeps the raw text.
+            var observedText = result.text
+            var frameDropped: [String] = []
+            if !self.collectionMode {
+                let stripped = Self.stripSubtitleNoise(result.text)
+                observedText = stripped.kept.joined(separator: "\n")
+                frameDropped = stripped.dropped
+                if stripped.kept.isEmpty, !stripped.dropped.isEmpty,
+                   Date().timeIntervalSince(self.lastGarbageFrameLogAt) >= 5 {
+                    self.lastGarbageFrameLogAt = Date()
+                    self.discardedLines += stripped.dropped.count
+                    self.logger.record("ui_fragment_discarded", seconds: seconds,
+                                       fields: ["text": stripped.dropped.joined(separator: "\n"),
+                                                "lines": stripped.dropped.count])
+                }
+            }
             if !self.recordingMute,
-               let changed = self.detector.observe(result.text, at: seconds,
+               let changed = self.detector.observe(observedText, at: seconds,
                                                    confidence: result.confidence) {
                 print(String(format: "[%7.2f] OCR (%.2f): %@", seconds, result.confidence, changed.replacingOccurrences(of: "\n", with: " | ")))
                 self.lastDetectionAt = Date()
@@ -693,20 +717,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
                 // not dialogue: feeding them to the subtitle translator only
                 // produces failures and noise, so they are dropped here and
                 // left for the future reading mode to handle properly.
+                // `changed` is already stripped (see above); the
+                // pass here is a no-op guard, and the lines dropped
+                // from this frame are reported with the detection.
                 let allLines = changed.components(separatedBy: "\n")
-                let isFragment: (String) -> Bool = {
-                    Self.isUIFragmentLine($0) || SubtitleNoiseFilter.isGarbageLine($0)
-                }
-                var keptLines = allLines.filter { !isFragment($0) }
-                var droppedLines = allLines.filter { isFragment($0) }
-                // Block-level scraps (title logo, stray words above
-                // the speaker line): see SubtitleNoiseFilter.
-                let strays = Set(SubtitleNoiseFilter.strayLineIndices(keptLines))
-                if !strays.isEmpty {
-                    droppedLines += strays.sorted().map { keptLines[$0] }
-                    keptLines = keptLines.enumerated()
-                        .filter { !strays.contains($0.offset) }.map(\.element)
-                }
+                let stripped = Self.stripSubtitleNoise(changed)
+                let keptLines = stripped.kept
+                let droppedLines = frameDropped + stripped.dropped
                 if keptLines.isEmpty {
                     self.discardedLines += allLines.count
                     self.logger.record("ui_fragment_discarded", seconds: seconds,
@@ -1055,6 +1072,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     /// ("PICK UP", "RANGE", "L1 BASEBALL BAT"), or a short parenthesized
     /// scrap such as "(Ti)". Shouted dialogue keeps its punctuation and
     /// speaker lines keep their colon, so both survive the filter.
+    /// Splits OCR text into dialogue lines and screen-text lines:
+    /// the per-line UI and garbage rules, then the block-level stray
+    /// rules (SubtitleNoiseFilter).
+    static func stripSubtitleNoise(_ text: String) -> (kept: [String], dropped: [String]) {
+        let lines = text.components(separatedBy: "\n")
+            .filter { !$0.trimmingCharacters(in: .whitespaces).isEmpty }
+        let isFragment: (String) -> Bool = {
+            isUIFragmentLine($0) || SubtitleNoiseFilter.isGarbageLine($0)
+        }
+        var kept = lines.filter { !isFragment($0) }
+        var dropped = lines.filter { isFragment($0) }
+        let strays = Set(SubtitleNoiseFilter.strayLineIndices(kept))
+        if !strays.isEmpty {
+            dropped += strays.sorted().map { kept[$0] }
+            kept = kept.enumerated().filter { !strays.contains($0.offset) }.map(\.element)
+        }
+        return (kept, dropped)
+    }
+
     private static func isUIFragmentLine(_ line: String) -> Bool {
         let trimmed = line.trimmingCharacters(in: .whitespaces)
         guard !trimmed.isEmpty else { return false }
@@ -1652,6 +1688,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         "buy": "購入する",
         "sell": "売却する",
         "exit": "閉じる",
+        // Map location card heading (user decision 2026-11-28 (Sat) 19:36).
+        "features": "特徴",
         "open": "開く",
         "close": "閉じる"
     ]

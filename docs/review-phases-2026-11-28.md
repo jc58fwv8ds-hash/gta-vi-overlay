@@ -402,3 +402,14 @@ sign-build で TEST_EXIT=0（9/9）・BUILD_EXIT=0・VERIFY_EXIT=0。警告は�
 - 新セッション F01951DD（PID 45393、19:30:53開始）: 1920×1080 settle（restart:false）・input_ready・audio_ready、起動23秒で ocr_frame 82件、読むモード自動表示3回、エラー・新規クラッシュなし。新設の reading_block_translated が記録されることを確認した。
 - 起動直後のメニュー画面で得た新しい所見: アイコンがOCRで文字化して見出しの前に付く（「m Game」「di Settings」「3 Help」）。訳にもそのまま残る（「mゲーム」「di 設定」）。ボタンマーク除去は記号・既知ボタン名だけを対象にしているため、この1〜2文字の英字は外れない。次弾の候補として記録する。
 - 字幕フィルタと指示チップの除外は、ゲーム内で会話・看板が出た時点でユーザーの目視判定待ち。
+
+## 2026-11-28（土）19:42 残作業3: 字幕の重複表示（反映済み・目視待ち）
+
+- 実地（監督報告）: 19:38:58 の「Cal: Yeah, me too. It sucks that we're not famous.」が約3秒で6回再表示（id 110〜115）、同じ検出にゴミ行「YOU FLUSH WE ARE unBuckLED」の訳（「お前が嘘つけ、俺たちはアンバックLEDだ」）が混入（id 111）。
+- 原因（ログで確定）: 字幕の上に映る看板文字（DAMYWAYS／YOU FLUSH WE ARE UNBUCKLED／HONK 等）のOCR結果がフレームごとに揺れる。変化検出（SubtitleChangeDetector）はゴミ除去「前」の全文を比べていたため、セリフが同じでも揺れのたびに新しい字幕と判定され、除去後の同じセリフが翻訳・表示し直されていた。セリフ自体の翻訳・表示は毎回正常（遅延144〜396ms）。
+- 対応: ①ゴミ除去（行ルール＋ストレイ行）を変化検出の「前」に移した（stripSubtitleNoise を onResult で適用し、検出器には除去後の本文だけを渡す。収集モードは日本語なので素通し）。全行ゴミのフレームは ui_fragment_discarded を5秒に1回だけ記録。②看板行の補強: 3語以上で6割以上が全大文字の語なら看板（大文字の文字率0.8未満の「YOU FLUSH WE ARE unBuckLED」は77%で旧規則をすり抜けた）。当日の全OCR行への再生で、新たに落ちるのはこの看板の3変種だけ。③FEATURES→「特徴」を組込み辞典と reading-terms.json に追加（ユーザー決定 19:36）。
+- 再生検証（DetectionReplayTests、実際の検出器コードに記録済みの ocr_frame を流す。GTA_REPLAY_LOG 指定時のみ実行）:
+  - F01951DD（今回の現場）: 検出 138→73、同一字幕の連続再検出 58→0。
+  - 7B766186: 183→176、連続再検出 5→0。D45B0D6F: 213→211。
+  - 消えた検出をあいまい照合で突き合わせた結果、本当に失われたのは「MY * LEO!」「(US) a」の画面文字2件だけで、セリフの欠落は0件。
+- ビルド: TEST_EXIT=0（14件、うち再生テスト1件はスキップ）・BUILD_EXIT=0・VERIFY_EXIT=0。新セッション 12EB9204（PID 49604、19:42:22開始）: video_auth=3／audio_auth=3、1920×1080 settle、input_ready、OCR・読むモード稼働、新規クラッシュなし。

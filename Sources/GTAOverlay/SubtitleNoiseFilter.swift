@@ -63,7 +63,19 @@ enum SubtitleNoiseFilter {
         let letters = line.filter { $0.isLetter }
         guard letters.count >= 6 else { return false }
         let upper = letters.filter { $0.isUppercase }.count
-        return Double(upper) / Double(letters.count) >= 0.8
+        if Double(upper) / Double(letters.count) >= 0.8 { return true }
+        // Word-level variant: three or more words, at least 60 % of
+        // them fully uppercase. OCR mixes lowercase into one stylised
+        // word and the letter ratio drops below 0.8 ("YOU FLUSH WE ARE
+        // unBuckLED", 77 %, live 2026-11-28 (Sat) 19:38:59). Replayed
+        // over every OCR line of the day: only that sign matches.
+        let tokens = letterTokens(line)
+        guard tokens.count >= 3 else { return false }
+        let capsWords = tokens.filter { token in
+            let wordLetters = token.filter { $0.isLetter }
+            return wordLetters.count >= 2 && wordLetters.allSatisfy { $0.isUppercase }
+        }.count
+        return Double(capsWords) / Double(tokens.count) >= 0.6
     }
 
     /// A bare line: at most `maxWords` words and no sentence
