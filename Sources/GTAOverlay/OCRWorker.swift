@@ -287,6 +287,10 @@ final class OCRWorkerClient {
         let process = Process()
         process.executableURL = executableURL
         process.arguments = ["--ocr-worker", kind]
+        // The in-process subtitle OCR runs on a userInitiated queue;
+        // a worker at the default QoS measured ~1.5x slower live
+        // (p50 102 ms vs 66-72 ms, 2026-11-28 (Sat) 20:45).
+        process.qualityOfService = .userInitiated
         let input = Pipe(), output = Pipe()
         process.standardInput = input
         process.standardOutput = output

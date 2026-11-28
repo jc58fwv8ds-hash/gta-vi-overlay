@@ -164,6 +164,52 @@ final class CaptureSource: NSObject, InputSource, AVCaptureVideoDataOutputSample
     /// now escalated to a relaunch at the FIRST stall
     /// (subtitleOCRWedgeSuspected at one recovery).
     static let subtitleStallSeconds: TimeInterval = 3
+    /// Per-request deadline for the subtitle worker (design 3.3):
+    /// about 4.6 times the slowest in-process perform of the day
+    /// (435 ms over 44,917).
+    static let workerSubtitleDeadline: TimeInterval = 2
+    /// The subtitle OCR worker (Phase 5W-3), created on first use
+    /// while the `ocrWorker` default is on. Guarded by ocrSwapLock.
+    private var subtitleWorker: OCRWorkerClient?
+    private var workerUnavailableLogged = false
+
+    /// The worker client to use for this frame, or nil for the
+    /// in-process engine (default off, no executable, budget spent).
+    private func subtitleWorkerIfEnabled() -> OCRWorkerClient? {
+        guard UserDefaults.standard.bool(forKey: "ocrWorker"),
+              let executable = Bundle.main.executableURL else { return nil }
+        let kind = ocrJapanese ? "subtitle-ja" : "subtitle"
+        ocrSwapLock.lock()
+        var retired: OCRWorkerClient?
+        if subtitleWorker?.kind != kind {
+            retired = subtitleWorker
+            let client = OCRWorkerClient(kind: kind, executableURL: executable)
+            client.onRestart = { [weak self, weak client] kind, reason in
+                self?.onDiagnostic?("ocr_worker_restarted",
+                                    ["kind": kind, "reason": reason,
+                                     "restarts": client?.restarts ?? -1])
+            }
+            subtitleWorker = client
+            onDiagnostic?("ocr_worker_enabled", ["kind": kind])
+        }
+        let worker = subtitleWorker
+        ocrSwapLock.unlock()
+        retired?.terminate()
+        guard let worker else { return nil }
+        if worker.budgetExhausted {
+            ocrSwapLock.lock()
+            let first = !workerUnavailableLogged
+            workerUnavailableLogged = true
+            ocrSwapLock.unlock()
+            if first {
+                onDiagnostic?("ocr_worker_unavailable",
+                              ["kind": kind, "reason": "budget_exhausted",
+                               "restarts": worker.restarts])
+            }
+            return nil
+        }
+        return worker
+    }
     var isSubtitleOCRStalled: Bool {
         guard !stopped, everFlowed(), framesFlowing() else { return false }
         return Date().timeIntervalSince(lastSubtitleOCRCompletionAt) > Self.subtitleStallSeconds
@@ -454,6 +500,11 @@ final class CaptureSource: NSObject, InputSource, AVCaptureVideoDataOutputSample
 
     func stop() {
         stopped = true
+        ocrSwapLock.lock()
+        let worker = subtitleWorker
+        subtitleWorker = nil
+        ocrSwapLock.unlock()
+        worker?.terminate()
         startWatchdog?.cancel()
         startWatchdog = nil
         // Observers registered for this input are removed explicitly
@@ -890,6 +941,41 @@ final class CaptureSource: NSObject, InputSource, AVCaptureVideoDataOutputSample
                     let scaled = ci.transformed(by: CGAffineTransform(scaleX: scale, y: scale))
                     if let downscaled = self.context.createCGImage(scaled, from: scaled.extent) {
                         ocrFrame = downscaled
+                    }
+                }
+                // Phase 5W-3: with the ocrWorker default on, the
+                // subtitle OCR runs in a worker process. A worker
+                // that misses its 2 s deadline is killed and
+                // replaced by the client; this frame comes back
+                // blank and counts as a completion (the app stayed
+                // responsive), so the in-process stall detector
+                // and the app self-relaunch are not needed for it.
+                // Any other worker failure, or an exhausted
+                // replacement budget, falls through to the
+                // in-process engine below.
+                if let worker = self.subtitleWorkerIfEnabled() {
+                    let blank = OCRResult(text: "", confidence: 0, top: 0.16,
+                                          videoSize: CGSize(width: ocrFrame.width,
+                                                            height: ocrFrame.height),
+                                          ocrMilliseconds: 0)
+                    do {
+                        let reply = try worker.send(op: .recognize, image: ocrFrame,
+                                                    timeout: Self.workerSubtitleDeadline)
+                        if reply["status"] as? String == "ok" {
+                            var value = OCRResult(
+                                text: reply["text"] as? String ?? "",
+                                confidence: Float(reply["confidence"] as? Double ?? 0),
+                                top: CGFloat(reply["top"] as? Double ?? 0.16),
+                                videoSize: CGSize(width: ocrFrame.width, height: ocrFrame.height),
+                                ocrMilliseconds: reply["ocr_ms"] as? Double ?? 0)
+                            value.frameAgeMilliseconds = (CACurrentMediaTime() - capturedAt) * 1_000
+                            return value
+                        }
+                        if reply["status"] as? String == "busy" { return blank }
+                    } catch OCRWorkerClient.ClientError.timeout {
+                        return blank
+                    } catch {
+                        // Fall through to the in-process engine.
                     }
                 }
                 do {
