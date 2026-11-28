@@ -2247,8 +2247,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
                 Self.looksLikeInstruction($0.text)
                     && Self.matchesSubtitleLines($0.text, subtitleLines)
             }.map(\.text)
-            let candidates = (topBlocks + bottomBlocks).map {
-                (text: $0.text, bounds: $0.bounds)
+            // A map label riding in a prompt block ("Pawn a Collectible
+            // Card" / "Leonida Straits", note 2231) is dropped from the
+            // candidate when the block also holds a sentence line.
+            let candidates = (topBlocks + bottomBlocks).map { block -> (text: String, bounds: CGRect) in
+                let lines = block.text.components(separatedBy: "\n")
+                let sentences = lines.filter { !Self.isStandaloneLabel($0) }
+                guard lines.count > 1, !sentences.isEmpty, sentences.count < lines.count else {
+                    return (text: block.text, bounds: block.bounds)
+                }
+                return (text: sentences.joined(separator: "\n"), bounds: block.bounds)
             }
             let screenFingerprint = Self.screenFingerprint(blocks)
             let videoSize = CGSize(width: CGFloat(frame.width),

@@ -315,6 +315,39 @@ final class ScreenOCR {
             }
             merged.append(block)
         }
+        // Second pass (note 2231): a sentence cut at a line end whose
+        // continuation starts lowercase directly below it, but another
+        // block sorted in between in reading order ("A flyer from a man
+        // named Kirk asked" / "MARIANA COUNTY" / "for information about
+        // something called a skunk ape."). The lowercase start and the
+        // missing sentence end are strong enough to allow a slightly
+        // larger gap and a non-adjacent partner.
+        var index = 0
+        while index < merged.count {
+            let upper = merged[index]
+            guard !endsSentence(upper.text), !isCapsLabel(upper.text) else { index += 1; continue }
+            let partner = merged.indices.first { other in
+                guard other != index else { return false }
+                let lower = merged[other]
+                guard lower.text.first?.isLowercase ?? false, !isCapsLabel(lower.text) else { return false }
+                let gap = upper.bounds.minY - lower.bounds.maxY
+                let overlap = min(upper.bounds.maxX, lower.bounds.maxX)
+                    - max(upper.bounds.minX, lower.bounds.minX)
+                let narrower = min(upper.bounds.width, lower.bounds.width)
+                return gap >= -0.005 && gap <= 0.06 && narrower > 0 && overlap >= 0.5 * narrower
+            }
+            if let other = partner {
+                let lower = merged[other]
+                merged[index] = Block(
+                    text: upper.text.replacingOccurrences(of: "\n", with: " ")
+                        + " " + lower.text.replacingOccurrences(of: "\n", with: " "),
+                    bounds: upper.bounds.union(lower.bounds))
+                merged.remove(at: other)
+                if other < index { index -= 1 }
+                continue   // the joined block may continue further
+            }
+            index += 1
+        }
         return merged
     }
 

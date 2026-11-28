@@ -226,6 +226,7 @@ final class CaptureSource: NSObject, InputSource, AVCaptureVideoDataOutputSample
     // markers live on the frame queue; the text time and the full-
     // frame signature are shared, under stateLock.
     private var lastOCRBandSignature: [UInt8] = []
+    private var lastOCRTextiness = 0
     private var loggedOCRInterval: Double = 0.25
     private var lastWakeLoggedAt: Double = 0
     private var lastSubtitleTextAtStorage: Double = 0
@@ -1077,16 +1078,25 @@ final class CaptureSource: NSObject, InputSource, AVCaptureVideoDataOutputSample
             onDiagnostic?("subtitle_ocr_interval", ["interval_s": interval,
                                                     "quiet_s": quietFor])
         }
+        // Second cut (calibrated live, session C2C46433, 22:30-22:35):
+        // wake on subtitle-like edges, not on any change. Frames where
+        // OCR found text scored 13-78 (median 27); frames without text
+        // scored median 3, p90 15. At >= 10 no text frame is missed and
+        // 80 % of empty frames are skipped; a rise of 8 or more also
+        // wakes it. The 1 s ceiling keeps a floor for anything scored
+        // low. The band-change rule of the first cut woke on almost
+        // every frame in moving scenes.
+        let frameTextiness = Self.textiness(pixelBuffer)
         if interval > 0.25, capturedAt - lastSampleAt < interval {
-            guard Self.signatureChanged(band, lastOCRBandSignature) else { return }
+            guard frameTextiness >= 10 || frameTextiness - lastOCRTextiness >= 8 else { return }
             if capturedAt - lastWakeLoggedAt > 5 {
                 lastWakeLoggedAt = capturedAt
                 onDiagnostic?("subtitle_ocr_wake", ["quiet_s": quietFor])
             }
         }
         lastOCRBandSignature = band
+        lastOCRTextiness = frameTextiness
         lastSampleAt = capturedAt
-        let frameTextiness = Self.textiness(pixelBuffer)
         processing = true
         let seconds = capturedAt - startedAt
         let dispatch = ocrDispatchSet()

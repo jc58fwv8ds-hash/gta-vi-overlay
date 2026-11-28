@@ -80,4 +80,21 @@ final class ReadingCleanupTests: XCTestCase {
         XCTAssertEqual(SubtitleNoiseFilter.strayLineIndices(["Thank you."]), [])
         XCTAssertEqual(SubtitleNoiseFilter.strayLineIndices(["Lucia: Come on"]), [])
     }
+
+    /// Note 2231: a cut sentence joined across a block sorted between.
+    func testSentenceJoinedAcrossInterleavedBlock() {
+        let blocks = [
+            ScreenOCR.Block(text: "A flyer from a man named Kirk asked",
+                            bounds: CGRect(x: 0.10, y: 0.50, width: 0.30, height: 0.03)),
+            ScreenOCR.Block(text: "MARIANA COUNTY",
+                            bounds: CGRect(x: 0.60, y: 0.49, width: 0.15, height: 0.03)),
+            ScreenOCR.Block(text: "for information about something called a skunk ape.",
+                            bounds: CGRect(x: 0.10, y: 0.44, width: 0.32, height: 0.03)),
+        ]
+        let merged = ScreenOCR.mergeSentenceBlocks(blocks)
+        XCTAssertEqual(merged.count, 2)
+        XCTAssertEqual(merged[0].text,
+                       "A flyer from a man named Kirk asked for information about something called a skunk ape.")
+        XCTAssertEqual(merged[1].text, "MARIANA COUNTY")
+    }
 }
