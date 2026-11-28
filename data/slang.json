@@ -242,5 +242,17 @@
   {
     "from": "veteran hunted meat",
     "to": "meat hunted by veteran hunters"
+  },
+  {
+    "from": "fumble your bag",
+    "to": "blow your chance at the money"
+  },
+  {
+    "from": "fumble the bag",
+    "to": "blow the chance at the money"
+  },
+  {
+    "from": "bad bitch",
+    "to": "badass woman"
   }
 ]

@@ -65,6 +65,10 @@ final class CaptureSource: NSObject, InputSource, AVCaptureVideoDataOutputSample
     /// because burned text sits in the subtitle band and would
     /// feed straight back into the subtitle OCR.
     var subtitleTextProvider: (() -> String)?
+    /// The reading panel's blocks while it is on screen ([] otherwise);
+    /// burned into the right side of recorded frames (note 0140).
+    var readingPanelProvider: (() -> [(translation: String, source: String)])?
+    private var burnInPanelCache: (key: String, image: CIImage, width: Int, height: Int)?
     /// Frames that carried a burned-in subtitle this
     /// recording. Written on the frame queue, reset when a
     /// recording starts, read and cleared when it stops —
@@ -1024,10 +1028,11 @@ final class CaptureSource: NSObject, InputSource, AVCaptureVideoDataOutputSample
         // every session anchored on an original capture frame
         // ran fine. The first frame goes in unburned; from the
         // second frame on, burning is unchanged.
-        if recorder.isRecording, recorder.isSessionStarted,
-           let provider = subtitleTextProvider {
-            let text = provider()
-            if !text.isEmpty, let burned = burnSubtitle(text: text, into: sampleBuffer) {
+        if recorder.isRecording, recorder.isSessionStarted {
+            let text = subtitleTextProvider?() ?? ""
+            let panel = readingPanelProvider?() ?? []
+            if !text.isEmpty || !panel.isEmpty,
+               let burned = burnSubtitle(text: text, panel: panel, into: sampleBuffer) {
                 videoSample = burned
                 noteBurnedFrame()
             }
@@ -1410,24 +1415,43 @@ final class CaptureSource: NSObject, InputSource, AVCaptureVideoDataOutputSample
     /// failure must never cost a frame. Runs on the frame queue;
     /// the rendered plate is cached per text, so the per-frame
     /// cost is one CI composite and one render.
-    private func burnSubtitle(text: String, into sample: CMSampleBuffer) -> CMSampleBuffer? {
+    private func burnSubtitle(text: String,
+                              panel: [(translation: String, source: String)] = [],
+                              into sample: CMSampleBuffer) -> CMSampleBuffer? {
         guard let source = CMSampleBufferGetImageBuffer(sample) else { return nil }
         let width = CVPixelBufferGetWidth(source)
         let height = CVPixelBufferGetHeight(source)
         guard width > 0, height > 0 else { return nil }
-        let plate: CIImage
-        if let cache = burnInPlateCache, cache.text == text,
-           cache.width == width, cache.height == height {
-            plate = cache.image
-        } else {
-            guard let rendered = Self.renderSubtitlePlate(text: text,
-                                                          frameWidth: width,
-                                                          frameHeight: height)
-            else { return nil }
-            plate = rendered
-            burnInPlateCache = (text, rendered, width, height)
+        var composed = CIImage(cvPixelBuffer: source)
+        if !panel.isEmpty {
+            let key = panel.map { $0.translation + "\u{1}" + $0.source }.joined(separator: "\u{2}")
+            let panelImage: CIImage
+            if let cache = burnInPanelCache, cache.key == key,
+               cache.width == width, cache.height == height {
+                panelImage = cache.image
+            } else {
+                guard let rendered = Self.renderReadingPanel(panel, frameWidth: width,
+                                                             frameHeight: height) else { return nil }
+                panelImage = rendered
+                burnInPanelCache = (key, rendered, width, height)
+            }
+            composed = panelImage.composited(over: composed)
         }
-        let composed = plate.composited(over: CIImage(cvPixelBuffer: source))
+        if !text.isEmpty {
+            let plate: CIImage
+            if let cache = burnInPlateCache, cache.text == text,
+               cache.width == width, cache.height == height {
+                plate = cache.image
+            } else {
+                guard let rendered = Self.renderSubtitlePlate(text: text,
+                                                              frameWidth: width,
+                                                              frameHeight: height)
+                else { return nil }
+                plate = rendered
+                burnInPlateCache = (text, rendered, width, height)
+            }
+            composed = plate.composited(over: composed)
+        }
         var target: CVPixelBuffer?
         let attributes: [String: Any] = [
             kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA,
@@ -1459,7 +1483,86 @@ final class CaptureSource: NSObject, InputSource, AVCaptureVideoDataOutputSample
     /// translucent black rounded plate — into a full-frame
     /// transparent image, using the same lockFocus pattern as the
     /// snapshot feature (bottom-left origin, upright text).
-    private static func renderSubtitlePlate(text: String, frameWidth: Int,
+    /// A transparent drawing surface of exactly frameWidth x frameHeight
+    /// pixels. NSImage.lockFocus draws at the screen's backing scale: on
+    /// a Retina Mac the "1920 x 1080" canvas came out 3840 x 2160 and the
+    /// composited panel fell outside the frame (render test, 2026-11-29).
+    static func renderCanvas(width: Int, height: Int, draw: () -> Void) -> CIImage? {
+        guard let rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: width, pixelsHigh: height,
+                                         bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true,
+                                         isPlanar: false, colorSpaceName: .deviceRGB,
+                                         bytesPerRow: 0, bitsPerPixel: 0) else { return nil }
+        rep.size = NSSize(width: width, height: height)
+        guard let context = NSGraphicsContext(bitmapImageRep: rep) else { return nil }
+        NSGraphicsContext.saveGraphicsState()
+        NSGraphicsContext.current = context
+        draw()
+        context.flushGraphics()
+        NSGraphicsContext.restoreGraphicsState()
+        return CIImage(bitmapImageRep: rep)
+    }
+
+    /// The reading panel as burned into a recording (note 0140): a
+    /// translucent column on the right 30 % of the frame, translation in
+    /// white over the source in grey, in the panel's screen order; what
+    /// does not fit ends with "…".
+    static func renderReadingPanel(_ blocks: [(translation: String, source: String)],
+                                   frameWidth: Int, frameHeight: Int) -> CIImage? {
+        let width = CGFloat(frameWidth), height = CGFloat(frameHeight)
+        // Above the burned subtitle plate (bottom 5.5-15 % of the frame),
+        // which a long line would otherwise overlap.
+        let column = NSRect(x: width * 0.69, y: height * 0.19,
+                            width: width * 0.30, height: height * 0.75)
+        let translationFont = NSFont.systemFont(ofSize: height * 0.019, weight: .semibold)
+        let sourceFont = NSFont.systemFont(ofSize: height * 0.014)
+        let inner = column.insetBy(dx: 14, dy: 12)
+        let header = NSAttributedString(
+            string: "読むモード\n",
+            attributes: [.font: NSFont.systemFont(ofSize: height * 0.016, weight: .bold),
+                         .foregroundColor: NSColor(calibratedWhite: 0.75, alpha: 1)])
+        func entry(_ block: (translation: String, source: String), first: Bool) -> NSAttributedString {
+            let piece = NSMutableAttributedString()
+            if !first { piece.append(NSAttributedString(string: "\n")) }
+            piece.append(NSAttributedString(string: block.translation + "\n",
+                                            attributes: [.font: translationFont,
+                                                         .foregroundColor: NSColor.white]))
+            piece.append(NSAttributedString(string: block.source + "\n",
+                                            attributes: [.font: sourceFont,
+                                                         .foregroundColor: NSColor(calibratedWhite: 0.7, alpha: 1)]))
+            return piece
+        }
+        func heightOf(_ text: NSAttributedString) -> CGFloat {
+            text.boundingRect(with: CGSize(width: inner.width, height: .greatestFiniteMagnitude),
+                              options: [.usesLineFragmentOrigin, .usesFontLeading]).height
+        }
+        // As many whole blocks as fit, then "…ほか N 件" so a cut panel
+        // is visibly cut in the recording.
+        let out = NSMutableAttributedString(attributedString: header)
+        let more: (Int) -> NSAttributedString = { count in
+            NSAttributedString(string: "\n…ほか \(count) 件",
+                               attributes: [.font: translationFont,
+                                            .foregroundColor: NSColor(calibratedWhite: 0.85, alpha: 1)])
+        }
+        for (index, block) in blocks.enumerated() {
+            let candidate = NSMutableAttributedString(attributedString: out)
+            candidate.append(entry(block, first: index == 0))
+            let remaining = blocks.count - index - 1
+            let probe = NSMutableAttributedString(attributedString: candidate)
+            if remaining > 0 { probe.append(more(remaining)) }
+            if heightOf(probe) > inner.height {
+                out.append(more(blocks.count - index))
+                break
+            }
+            out.setAttributedString(candidate)
+        }
+        return renderCanvas(width: frameWidth, height: frameHeight) {
+        NSColor(calibratedWhite: 0, alpha: 0.62).setFill()
+        NSBezierPath(roundedRect: column, xRadius: 12, yRadius: 12).fill()
+        out.draw(with: inner, options: [.usesLineFragmentOrigin, .usesFontLeading, .truncatesLastVisibleLine])
+        }
+    }
+
+    static func renderSubtitlePlate(text: String, frameWidth: Int,
                                             frameHeight: Int) -> CIImage? {
         let fontSize = CGFloat(frameHeight) * 0.037
         let paragraph = NSMutableParagraphStyle()
@@ -1479,8 +1582,7 @@ final class CaptureSource: NSObject, InputSource, AVCaptureVideoDataOutputSample
         let plateHeight = ceil(textBounds.height) + padY * 2
         let marginBottom = CGFloat(frameHeight) * 0.055
         let plateX = (CGFloat(frameWidth) - plateWidth) / 2
-        let canvas = NSImage(size: CGSize(width: frameWidth, height: frameHeight))
-        canvas.lockFocus()
+        return renderCanvas(width: frameWidth, height: frameHeight) {
         let plateRect = NSRect(x: plateX, y: marginBottom,
                                width: plateWidth, height: plateHeight)
         NSColor(calibratedWhite: 0, alpha: 0.55).setFill()
@@ -1489,10 +1591,7 @@ final class CaptureSource: NSObject, InputSource, AVCaptureVideoDataOutputSample
             with: NSRect(x: plateX + padX, y: marginBottom + padY,
                          width: plateWidth - padX * 2, height: plateHeight - padY * 2),
             options: [.usesLineFragmentOrigin, .usesFontLeading], attributes: attributes)
-        canvas.unlockFocus()
-        guard let cgImage = canvas.cgImage(forProposedRect: nil, context: nil, hints: nil)
-        else { return nil }
-        return CIImage(cgImage: cgImage)
+        }
     }
 
     private func deliverError(_ error: Error) {

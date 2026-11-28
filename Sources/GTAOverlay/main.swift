@@ -404,7 +404,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private var recordButton: NSButton?
     private var muteRecordToggle: NSButton?
     private var recordDestLabel: NSTextField?
-    private var recordingMute = false
+    private var recordingMute = false {
+        didSet {
+            recordingMuteLock.lock()
+            recordingMuteMirror = recordingMute
+            recordingMuteLock.unlock()
+        }
+    }
     private var timerPopUp: NSPopUpButton?
     private var durationField: NSTextField?
     private var endTimeField: NSTextField?
@@ -587,6 +593,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         }
         capture.subtitleTextProvider = { [weak self] in
             self?.subtitleTextForRecording() ?? ""
+        }
+        // Note 0140: the reading panel is burned in too, unless the
+        // "pause subtitles and translation while recording" option is on.
+        capture.readingPanelProvider = { [weak self] in
+            guard let self, !self.recordingMuteForRecording() else { return [] }
+            return ReadingPanel.blocksForRecording()
         }
         logger.record("input_selected", fields: ["kind": "capture",
                                                  "device": capture.deviceName])
@@ -3608,6 +3620,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         subtitleTextLock.lock()
         displayedSubtitleText = ""
         subtitleTextLock.unlock()
+    }
+
+    /// recordingMute mirrored for the capture frame queue.
+    private let recordingMuteLock = NSLock()
+    private var recordingMuteMirror = false
+    private func recordingMuteForRecording() -> Bool {
+        recordingMuteLock.lock(); defer { recordingMuteLock.unlock() }
+        return recordingMuteMirror
     }
 
     private func subtitleTextForRecording() -> String {

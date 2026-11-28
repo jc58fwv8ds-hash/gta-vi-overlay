@@ -6,6 +6,47 @@ import AppKit
 final class ReadingPanel: NSWindow {
     private let textView: NSTextView
 
+    /// What the panel shows, mirrored for the recorder (note 0140: the
+    /// panel is burned into recordings so it can be checked from the
+    /// file). Read from the capture frame queue, so it is kept under a
+    /// lock and never touches AppKit there.
+    private static let mirrorLock = NSLock()
+    private static var mirroredBlocks: [(translation: String, source: String)] = []
+    private static var mirroredVisible = false
+
+    /// The blocks to burn in, or [] when the panel is not on screen.
+    static func blocksForRecording() -> [(translation: String, source: String)] {
+        mirrorLock.lock(); defer { mirrorLock.unlock() }
+        return mirroredVisible ? mirroredBlocks : []
+    }
+
+    private static func setMirror(blocks: [(translation: String, source: String)]? = nil, visible: Bool? = nil) {
+        mirrorLock.lock()
+        if let blocks { mirroredBlocks = blocks }
+        if let visible { mirroredVisible = visible }
+        mirrorLock.unlock()
+    }
+
+    override func makeKeyAndOrderFront(_ sender: Any?) {
+        super.makeKeyAndOrderFront(sender)
+        Self.setMirror(visible: true)
+    }
+
+    override func orderFront(_ sender: Any?) {
+        super.orderFront(sender)
+        Self.setMirror(visible: true)
+    }
+
+    override func orderOut(_ sender: Any?) {
+        super.orderOut(sender)
+        Self.setMirror(visible: false)
+    }
+
+    override func close() {
+        super.close()
+        Self.setMirror(visible: false)
+    }
+
     init() {
         // The text view comes from AppKit's scrollable factory, sized to
         // the clip view. It used to be built by hand at a fixed 460 pt
@@ -59,6 +100,10 @@ final class ReadingPanel: NSWindow {
             if abs(a.bounds.maxY - b.bounds.maxY) > 0.015 { return a.bounds.maxY > b.bounds.maxY }
             return a.bounds.minX < b.bounds.minX
         }
+        Self.setMirror(blocks: ordered.map {
+            (translation: $0.translation.isEmpty ? "（翻訳できませんでした）" : $0.translation,
+             source: $0.source)
+        })
         for (index, block) in ordered.enumerated() {
             if index > 0 { out.append(NSAttributedString(string: "\n\n")) }
             // A block whose translation failed stays visible as a
