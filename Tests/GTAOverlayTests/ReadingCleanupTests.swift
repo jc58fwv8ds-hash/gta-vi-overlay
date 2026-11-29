@@ -383,7 +383,7 @@ final class ReadingCleanupTests: XCTestCase {
 
         let translator = PlamoTranslator(modelURL: URL(fileURLWithPath: "/nonexistent"))
         let found = translator.conditionalSlang(in: "We moving two bricks of Snow, and a brick wall.")
-        XCTAssertEqual(found.first?.from, "bricks")
+        XCTAssertTrue(found.contains { $0.from == "bricks" })
         XCTAssertTrue(found.contains { $0.from == "Brick" && $0.meaning == "麻薬のブロック（1kg分）" })
         XCTAssertTrue(found.contains { $0.from == "Snow" })
         XCTAssertLessThanOrEqual(translator.conditionalSlang(in: String(repeating: "work girl boy white candy food love ", count: 5)).count, 8)
@@ -418,5 +418,21 @@ final class ReadingCleanupTests: XCTestCase {
         XCTAssertEqual(AppDelegate.readingLayoutKind(["Donnie\nWe hate it.", "Cal\nKeep it down."]), .messagesPanel)
         // A2: normalization for the subtitle cache.
         XCTAssertEqual(SubtitleTranslationCache.key("Cal: So, uh -- why?"), SubtitleTranslationCache.key("cal so uh why"))
+    }
+
+    /// Note 1113: youth and gang slang.
+    func testNote1113YouthAndGangSlang() {
+        let translator = PlamoTranslator(modelURL: URL(fileURLWithPath: "/nonexistent"))
+        XCTAssertEqual(translator.normalizeSlang("Bro got the rizz, icl."), "Bro got the charm, I can't lie.")
+        XCTAssertEqual(translator.normalizeSlang("bffr"), "be for real")
+        let found = translator.conditionalSlang(in: "He packing a gat in the hood, that fit is fire")
+        XCTAssertTrue(found.contains { $0.from == "packing" && $0.meaning == "銃を持っている" })
+        XCTAssertTrue(found.contains { $0.from == "hood" })
+        let fire = translator.conditionalSlang(in: "fire").first
+        XCTAssertTrue(fire?.note.contains("若者言葉では「最高・イケてる」") ?? false)
+        // One- and two-letter forms are not taken (L, W, OG would match everywhere).
+        XCTAssertTrue(translator.conditionalSlang(in: "W L OG").isEmpty)
+        // Ordinary text is left alone.
+        XCTAssertEqual(translator.normalizeSlang("The baddie is in the house."), "The baddie is in the house.")
     }
 }

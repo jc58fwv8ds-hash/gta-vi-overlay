@@ -11,6 +11,8 @@ Translation dictionaries used by FreeCapture. **This folder is the canonical cop
 
 DEA entries (`"source": "DEA-HOU-DIR-022-18"`, note 1025) come from the DEA's public report *Slang Terms and Code Words: A Reference for Law Enforcement Personnel* (July 2018, https://www.dea.gov/sites/default/files/2018-07/DIR-022-18.pdf), converted by `scripts/dea/` (see `build_dea_slang.py` for the rules).
 
+Youth and gang slang (note 1113) come from Wikipedia's *Glossary of 2020s slang* (term list only; the Japanese meanings are our own) and the Missouri State Highway Patrol brochure *The Gang Glossary* (SHP-543 C, 2021), converted by `scripts/slang/youth_gang_slang.py`.
+
 Sources: entries were decided by the user or by the supervisor under the user's delegation (see `docs/supervisor-notes-*.md` and `docs/review-phases-2026-11-28.md`), using public references (Stellar Gamer's GTA6 glossary, GTA Wiki, Rockstar's official site, on-screen text visible in public Japanese gameplay videos).
 
 Rules:
