@@ -126,7 +126,13 @@ final class PlamoTranslator {
         self.endpoint = URL(string: "http://127.0.0.1:\(port)")!
         let rules = Self.loadSlangRules()
         self.slangRules = rules.rewrites
-        self.conditionalRules = rules.conditional
+        var index: [String: ConditionalSlang] = [:]
+        for entry in rules.conditional {
+            let key = Self.slangWords(entry.from).joined(separator: " ")
+            if !key.isEmpty, index[key] == nil { index[key] = entry }
+        }
+        self.conditionalIndex = index
+        self.conditionalMaxWords = index.keys.map { $0.split(separator: " ").count }.max() ?? 1
     }
 
     /// `context: true` (note 0746, after misuzu's cap = 嘘／帽子): the word
@@ -137,11 +143,34 @@ final class PlamoTranslator {
         let context: Bool?; let note: String?
     }
     struct ConditionalSlang: Sendable, Equatable { let from: String; let meaning: String; let note: String }
-    private let conditionalRules: [(regex: NSRegularExpression, entry: ConditionalSlang)]
+    /// Context entries keyed by their normalized word sequence (note 1025:
+    /// the DEA list brought ~2,100 of them; a regex per entry per request
+    /// would be slow, a lookup of the text's word n-grams is not).
+    private let conditionalIndex: [String: ConditionalSlang]
+    private let conditionalMaxWords: Int
 
-    func conditionalSlang(in text: String) -> [ConditionalSlang] {
-        let range = NSRange(text.startIndex..., in: text)
-        return conditionalRules.filter { $0.regex.firstMatch(in: text, range: range) != nil }.map(\.entry)
+    static func slangWords(_ text: String) -> [String] {
+        text.lowercased().replacingOccurrences(of: "’", with: "'")
+            .split(whereSeparator: { !($0.isLetter || $0.isNumber || $0 == "'" || $0 == "-") })
+            .map(String.init)
+    }
+
+    /// The context entries found in `text`, longest phrase first, at most
+    /// `limit` (the prompt stays short even when a line is full of
+    /// ordinary words that are also drug slang).
+    func conditionalSlang(in text: String, limit: Int = 8) -> [ConditionalSlang] {
+        let words = Self.slangWords(text)
+        var found: [(Int, ConditionalSlang)] = []
+        var seen = Set<String>()
+        for length in stride(from: min(conditionalMaxWords, words.count), through: 1, by: -1) {
+            for start in 0...(words.count - length) {
+                let key = words[start..<(start + length)].joined(separator: " ")
+                if let entry = conditionalIndex[key], seen.insert(key).inserted {
+                    found.append((length, entry))
+                }
+            }
+        }
+        return found.prefix(limit).map(\.1)
     }
 
     /// Idiom rewrites (slang -> plain English) live outside the repository in
@@ -151,19 +180,16 @@ final class PlamoTranslator {
     /// up"); rewriting them to plain English first keeps the meaning intact.
     /// A missing file simply means no rewrites.
     private static func loadSlangRules() -> (rewrites: [(regex: NSRegularExpression, replacement: String)],
-                                             conditional: [(regex: NSRegularExpression, entry: ConditionalSlang)]) {
+                                             conditional: [ConditionalSlang]) {
         let url = URL(fileURLWithPath: NSHomeDirectory())
             .appendingPathComponent("Library/Application Support/GTAOverlay/slang.json")
         guard let data = try? Data(contentsOf: url),
               let entries = try? JSONDecoder().decode([SlangEntry].self, from: data) else {
             return ([], [])
         }
-        let conditional: [(regex: NSRegularExpression, entry: ConditionalSlang)] = entries
-            .filter { $0.context == true }.compactMap { entry in
-                let pattern = "(?<![A-Za-z])" + NSRegularExpression.escapedPattern(for: entry.from) + "(?![A-Za-z])"
-                guard let regex = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive]) else { return nil }
-                return (regex, ConditionalSlang(from: entry.from, meaning: entry.to, note: entry.note ?? ""))
-            }
+        let conditional = entries.filter { $0.context == true }.map {
+            ConditionalSlang(from: $0.from, meaning: $0.to, note: $0.note ?? "")
+        }
         let rewrites: [(regex: NSRegularExpression, replacement: String)] = entries.filter { $0.context != true }.compactMap { entry in
             // Match whole phrases only: never inside a longer word, so
             // "foo" cannot corrupt "food".
@@ -178,7 +204,7 @@ final class PlamoTranslator {
         return (rewrites, conditional)
     }
 
-    private func normalizeSlang(_ text: String) -> String {
+    func normalizeSlang(_ text: String) -> String {
         guard !slangRules.isEmpty else { return text }
         var result = text
         for rule in slangRules {
@@ -556,139 +582,22 @@ final class PlamoTranslator {
         return pairs
     }
 
-    /// The fixed example pairs (moved here from requestTranslation so
-    /// the echo guard below can see them).
-    static let fewShotExamples: [[String: String]] = [
-            ["role": "user", "content": "Manager: Please, no... don't do this to me!"],
-            ["role": "assistant", "content": "店長：お願いだ、やめてくれ…！"],
-            ["role": "user", "content": "M7: You wanna mess with me, homie? Say it to my face."],
-            ["role": "assistant", "content": "M7：俺に楯突く気か、相棒？ 面と向かって言ってみろ。"],
-            ["role": "user", "content": "Kenton: Grab a Fat One!"],
-            ["role": "assistant", "content": "ケントン：ファット・ワンを掴め！"],
-            ["role": "user", "content": "WARDROBE"],
-            ["role": "assistant", "content": "ワードローブ"],
-            ["role": "user", "content": "Watches"],
-            ["role": "assistant", "content": "時計"],
-            ["role": "user", "content": "Exit"],
-            ["role": "assistant", "content": "閉じる"],
-            ["role": "user", "content": "SET DESTINATION"],
-            ["role": "assistant", "content": "目的地を設定"],
-            ["role": "user", "content": "QUICK PICKS MINI MART"],
-            ["role": "assistant", "content": "クイックピックス・ミニマート"],
-            ["role": "user", "content": "Neighborhood bodega selling snacks, drinks, and smokes."],
-            ["role": "assistant", "content": "スナック、飲み物、タバコを売る近所のボデガ。"],
-            ["role": "user", "content": "Voice: I flushed that toilet by accident!"],
-            ["role": "assistant", "content": "声：うっかりあのトイレを流しちゃった！"],
-            ["role": "user", "content": "Criminal: Don't let 'em steal nothing!"],
-            ["role": "assistant", "content": "犯罪者：何も盗ませるな！"],
-            ["role": "user", "content": "You show them what's up!"],
-            ["role": "assistant", "content": "あいつらに思い知らせてやれ！"],
-            ["role": "user", "content": "Tourist: The cops are a speed dial away!"],
-            ["role": "assistant", "content": "観光客：警官はワンコールで来るんだから！"],
-            ["role": "user", "content": "Cop: Beat it."],
-            ["role": "assistant", "content": "警官：失せろ。"],
-            ["role": "user", "content": "Cop: Hey! Wanna stop with the horn?"],
-            ["role": "assistant", "content": "警官：おい！クラクション鳴らすのやめろ！"],
-            ["role": "user", "content": "That money clean."],
-            ["role": "assistant", "content": "その金はクリーンだ。"],
-            ["role": "user", "content": "Cluck... cluck-cluck..."],
-            ["role": "assistant", "content": "コケコッコー…コケコッコー…"],
-            ["role": "user", "content": "He's gotta cluck."],
-            ["role": "assistant", "content": "あいつはコケコッコーと鳴かなきゃな。"],
-            ["role": "user", "content": "He always had my back for sure."],
-            ["role": "assistant", "content": "あいつはいつも俺の味方だった。"],
-            ["role": "user", "content": "Kenton: that's not a cat you should cross."],
-            ["role": "assistant", "content": "ケントン：あいつは敵に回しちゃいけない奴だ。"],
-            ["role": "user", "content": "We pushed it real heavy back then."],
-            ["role": "assistant", "content": "あの頃はかなりブツを捌いてた。"],
-            ["role": "user", "content": "Jason: Heard, man."],
-            ["role": "assistant", "content": "ジェイソン：了解だ。"],
-            ["role": "user", "content": "Jason: Alright, have a good one."],
-            ["role": "assistant", "content": "ジェイソン：じゃあ、元気で。"],
-            ["role": "user", "content": "Hot one today."],
-            ["role": "assistant", "content": "今日は暑いな。"],
-            ["role": "user", "content": "This the kind of stuff you get off on, huh?"],
-            ["role": "assistant", "content": "こういうので興奮するんだな。"],
-            ["role": "user", "content": "Jason: Less she knows the better, huh?"],
-            ["role": "assistant", "content": "ジェイソン：彼女が知らなければ知らないほどいいだろ？"],
-            ["role": "user", "content": "Whatever they gave me."],
-            ["role": "assistant", "content": "何をもらったにせよ、"],
-            ["role": "user", "content": "On it."],
-            ["role": "assistant", "content": "わかった、やるよ。"],
-            ["role": "user", "content": "Come on, man, help me up."],
-            ["role": "assistant", "content": "なあ、引き上げてくれ。"],
-            ["role": "user", "content": "get me up"],
-            ["role": "assistant", "content": "引き上げてくれ。"],
-            ["role": "user", "content": "Seriously though, fuck those Kingfishers!"],
-            ["role": "assistant", "content": "まったく、あのキングフィッシャーズどもはクソくらえだ！"],
-            ["role": "user", "content": "And fuck the king fishers. We'll be fine."],
-            ["role": "assistant", "content": "それと、キングフィッシャーズはクソくらえ。俺たちは大丈夫だ。"],
-            ["role": "user", "content": "Whatever you say, Donnie."],
-            ["role": "assistant", "content": "はいはい、あんたの言う通りだよ、ドニー。"],
-            // B1-B16 of docs/dictionary-candidates-2026-11-28-2120.md,
-            // approved by the user 2026-11-28 (Sat) 21:41 (B8 changed
-            // to ストッピングパワー by the user).
-            ["role": "user", "content": "I swear on my granny grave."],
-            ["role": "assistant", "content": "ばあちゃんの墓に誓って。"],
-            ["role": "user", "content": "You don't want these hands."],
-            ["role": "assistant", "content": "この拳を食らいたくねえだろ。"],
-            ["role": "user", "content": "Defo."],
-            ["role": "assistant", "content": "もちろんだ。"],
-            ["role": "user", "content": "That was an executive decision."],
-            ["role": "assistant", "content": "独断で決めたことだ。"],
-            ["role": "user", "content": "Round one! Round one!"],
-            ["role": "assistant", "content": "1回戦！1回戦！"],
-            ["role": "user", "content": "I went through the trainin'."],
-            ["role": "assistant", "content": "訓練は受けたさ。"],
-            ["role": "user", "content": "They ran that in the sandbox. All these babies shoot true."],
-            ["role": "assistant", "content": "戦地で使われてた代物だ。どれもまっすぐ飛ぶぜ。"],
-            ["role": "user", "content": "It's got real stoppin' power."],
-            ["role": "assistant", "content": "本物のストッピングパワーがある。"],
-            ["role": "user", "content": "You need somethin' that runs clean."],
-            ["role": "assistant", "content": "足がつかないやつが要るだろ。"],
-            ["role": "user", "content": "That shit you pulled with Donnie."],
-            ["role": "assistant", "content": "ドニー相手にやらかしたあの件か。"],
-            ["role": "user", "content": "You wanna lay your head here?"],
-            ["role": "assistant", "content": "ここに泊まりたいのか？"],
-            ["role": "user", "content": "I'm not gonna jump you."],
-            ["role": "assistant", "content": "襲ったりしないって。"],
-            ["role": "user", "content": "That house is a goddamn revolving door."],
-            ["role": "assistant", "content": "あの家は人の出入りがひっきりなしなんだよ。"],
-            ["role": "user", "content": "I've been doing all my dishes in the bathroom."],
-            ["role": "assistant", "content": "皿洗いはずっと洗面所でやってる。"],
-            ["role": "user", "content": "Hot shit!"],
-            ["role": "assistant", "content": "すげえ！"],
-            ["role": "user", "content": "Secret Stash!"],
-            ["role": "assistant", "content": "秘密の隠し場所！"],
-            // Supervisor note 2317 / user 2330: "401K" (retirement plan)
-            // was rendered as an amount, 「40万1千ドル」.
-            ["role": "user", "content": "401K, medical, the works!"],
-            ["role": "assistant", "content": "401K、医療保険、全部込みだ！"],
-            // Supervisor note 2354: "dive bar" came back as 「回転ドアバー」.
-            ["role": "user", "content": "Seafront dive bar in Key Lento."],
-            ["role": "assistant", "content": "キー・レントにある海辺の場末のバー。"],
-            // Note 0108: the name Cal was read as part of a verb
-            // (「次はセンド・カルを。」).
-            ["role": "user", "content": "Send Cal next time."],
-            ["role": "assistant", "content": "次はカルを寄こしてくれ。"],
-            // Note 0116 (the Shirley conversation): errands, not
-            // deliveries; "they will be" answers the line before.
-            ["role": "user", "content": "Shirley: Did you get my rum?"],
-            ["role": "assistant", "content": "シャーリー：私のラム、買ってきてくれた？"],
-            ["role": "user", "content": "Shirley: Oh, did you leave it in your car?"],
-            ["role": "assistant", "content": "シャーリー：あら、車に置いてきたの？"],
-            ["role": "user", "content": "Shirley: You really are a sweetheart, getting me this bottle."],
-            ["role": "assistant", "content": "シャーリー：このボトルを買ってきてくれるなんて、本当に優しいのね。"],
-            ["role": "user", "content": "Jason: Hope your Mai Tais are good.\nShirley: Oh, they will be for sure!"],
-            ["role": "assistant", "content": "ジェイソン：マイタイがうまいといいな。\nシャーリー：ええ、絶対おいしいわよ！"],
-            // Note 0213 (phone): a text with the subject dropped is the
-            // sender's own action ("(I) left your pay…"), not an order.
-            ["role": "user", "content": "Left your pay for those packages in your mailbox."],
-            ["role": "assistant", "content": "荷物代は郵便受けに置いといたぞ。"],
-            // Note 0215: encouragement, not an errand (「買ってきてくれ。」).
-            ["role": "user", "content": "Go get 'em!"],
-            ["role": "assistant", "content": "やっちまえ！"]
-        ]
+    /// The fixed example pairs (決まり文句). Since note 1025 they are data:
+    /// data/fewshot.json (canonical, in the repository) is synced to
+    /// Application Support like the dictionaries and read once at launch,
+    /// so a new pair takes effect on the next start without a build. Each
+    /// entry is {"user": English, "assistant": Japanese, "note": why}.
+    /// The echo guard below sees exactly these pairs.
+    static let fewShotURL = URL(fileURLWithPath: NSHomeDirectory())
+        .appendingPathComponent("Library/Application Support/GTAOverlay/fewshot.json")
+    static let fewShotExamples: [[String: String]] = loadFewShot(from: fewShotURL)
+
+    static func loadFewShot(from url: URL) -> [[String: String]] {
+        struct Pair: Decodable { let user: String; let assistant: String }
+        guard let data = try? Data(contentsOf: url),
+              let pairs = try? JSONDecoder().decode([Pair].self, from: data) else { return [] }
+        return pairs.flatMap { [["role": "user", "content": $0.user], ["role": "assistant", "content": $0.assistant]] }
+    }
 
     /// Note 0109: the model sometimes answers a line with one of the
     /// example translations verbatim (「キー・レントにある海辺の場末のバー。」

@@ -347,4 +347,50 @@ final class ReadingCleanupTests: XCTestCase {
         defaults.set("gemma", forKey: ReadingPrompt.engineKey)
         XCTAssertEqual(ReadingPrompt.current(defaults).resolved(book: false).engine, .gemma)
     }
+
+    /// Note 1025: few-shot pairs and the rulebook are data; DEA slang.
+    func testNote1025DataFiles() throws {
+        let data = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+            .deletingLastPathComponent().appendingPathComponent("data")
+        let pairs = PlamoTranslator.loadFewShot(from: data.appendingPathComponent("fewshot.json"))
+        XCTAssertEqual(pairs.count, 116)
+        XCTAssertEqual(pairs.first?["content"], "Manager: Please, no... don't do this to me!")
+        XCTAssertEqual(pairs.last?["content"], "やっちまえ！")
+        // The synced copy the app reads is the same file.
+        XCTAssertEqual(PlamoTranslator.fewShotExamples, pairs)
+
+        let rules = ReadingRules.load(from: data.appendingPathComponent("reading-rules.txt"))
+        XCTAssertEqual(rules.firstPerson, "一人称は、男性と分かる話者のセリフだけ「俺」、それ以外は「私」にする（なるべく省く）。")
+        XCTAssertEqual(rules.mildReplacements.count, 14)
+        XCTAssertEqual(rules.mouse.map(\.0), ["LMB", "RMB", "MMB"])
+        XCTAssertEqual(rules.keyNames, ["Shift", "Ctrl", "Alt", "Tab", "Esc", "Enter", "Space"])
+        // The Gemma prompt is byte-for-byte what the code produced before 1025.
+        let prompt = ReadingPrompt(atmosphere: "雰囲気", tone: .mild, engine: .gemma)
+        let cap = PlamoTranslator.ConditionalSlang(from: "cap", meaning: "嘘", note: "帽子")
+        let before = """
+        あなたはゲーム画面の英語を日本語に訳す翻訳者です。訳文だけを出力してください。説明・注釈・原文は書かないこと。
+        入力の各行を、同じ順で同じ行数の日本語に訳すこと（1行に1行）。
+        人名・店名・商品名はカタカナにする。キー表記（[E]、Shift など）は原文のまま残す。
+        作品の雰囲気:
+        雰囲気
+        \(ReadingPrompt.characterLine)
+        一人称は、男性と分かる話者のセリフだけ「俺」、それ以外は「私」にする（なるべく省く）。
+        性器などの直接的な表現は婉曲に言い換える（配信向け）。
+        「cap」は文脈に合うときだけ「嘘」の意味（帽子）。
+        """ + "\n用語: LMB＝左クリック"
+        XCTAssertEqual(prompt.gemmaSystemPrompt(for: "Hold LMB", conditional: [cap], rules: rules), before)
+        XCTAssertEqual(ReadingPrompt.applyTone("チンコ", tone: .mild, rules: rules), "アレ")
+
+        let translator = PlamoTranslator(modelURL: URL(fileURLWithPath: "/nonexistent"))
+        let found = translator.conditionalSlang(in: "We moving two bricks of Snow, and a brick wall.")
+        XCTAssertEqual(found.first?.from, "bricks")
+        XCTAssertTrue(found.contains { $0.from == "Brick" && $0.meaning == "麻薬のブロック（1kg分）" })
+        XCTAssertTrue(found.contains { $0.from == "Snow" })
+        XCTAssertLessThanOrEqual(translator.conditionalSlang(in: String(repeating: "work girl boy white candy food love ", count: 5)).count, 8)
+        // Speed: the ~2,100-entry lookup on a long line.
+        let line = "Hey Jason. You good? I saw those assholes come at you outside the store and just wanted to say I'll go on record."
+        let start = Date()
+        for _ in 0..<200 { _ = translator.conditionalSlang(in: line) }
+        XCTAssertLessThan(Date().timeIntervalSince(start) / 200, 0.002)
+    }
 }

@@ -4523,6 +4523,22 @@ if let index = CommandLine.arguments.firstIndex(of: "--ocr-worker-bench"),
     runOCRWorkerBench(videoPath: CommandLine.arguments[index + 1], frameCount: count)
 }
 
+// `--data-check [text]` (note 1025): prints what the data files gave this
+// launch — few-shot pairs, rulebook, slang — and, with a text, its slang
+// rewrite and the context entries it triggers. Nothing else starts.
+if let index = CommandLine.arguments.firstIndex(of: "--data-check") {
+    let translator = PlamoTranslator(modelURL: URL(fileURLWithPath: "/nonexistent"))
+    let rules = ReadingRules.current
+    print("fewshot pairs: \(PlamoTranslator.fewShotExamples.count / 2)")
+    print("last pair: \(PlamoTranslator.fewShotExamples.suffix(2).compactMap { $0["content"] }.joined(separator: " => "))")
+    print("rules: first person \(rules.firstPerson.count) chars, mild \(rules.mildReplacements.count), mouse \(rules.mouse.count), keys \(rules.keyNames.count)")
+    if index + 1 < CommandLine.arguments.count {
+        let text = CommandLine.arguments[index + 1]
+        print("rewritten: \(translator.normalizeSlang(text))")
+        for entry in translator.conditionalSlang(in: text) { print("context: \(entry.from) = \(entry.meaning)") }
+    }
+    exit(0)
+}
 if let index = CommandLine.arguments.firstIndex(of: "--reading-engine-bench"),
    index + 2 < CommandLine.arguments.count {
     runReadingEngineBench(input: CommandLine.arguments[index + 1], output: CommandLine.arguments[index + 2])
