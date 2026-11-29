@@ -84,6 +84,10 @@ final class PlamoTranslator {
     /// The reading-mode prompt for the translation running in this task
     /// (note 0746). Set by the reading path only; subtitles leave it nil.
     @TaskLocal static var readingPrompt: ReadingPrompt?
+    /// The subtitle shown just before this one (note 1035 A4), for
+    /// pronouns and speakers to stay consistent. Subtitles only.
+    struct PreviousLine: Sendable { let source: String; let translation: String }
+    @TaskLocal static var previousSubtitle: PreviousLine?
     /// The trial reading engine (note 0746), used only when the reading
     /// prompt asks for it.
     let gemma = GemmaEngine()
@@ -329,7 +333,7 @@ final class PlamoTranslator {
     }
 
     func translate(_ text: String, maxTokens: Int = 256) async throws -> String {
-        let normalized = normalizeSlang(text)
+        let normalized = normalizeSlang(OCRFixes.apply(text))
         if normalized != text { onNormalized?(text, normalized) }
         let text = normalized
         let inputLines = text.components(separatedBy: .newlines)
@@ -676,9 +680,19 @@ final class PlamoTranslator {
         let system: [[String: String]] = prompt.map {
             [["role": "system", "content": $0.plamoSystemMessage(for: text, conditional: conditional)]]
         } ?? []
+        // Subtitles (note 1035 A4): the previous line and its translation
+        // go in as the last example pair, after the fixed ones. As a
+        // system context it changed nothing in 30 real lines and doubled
+        // the time (167 -> 348 ms median): the context has to lead the
+        // prompt, which voids the server's cached few-shot prefix.
+        var previousPair: [[String: String]] = []
+        if prompt == nil, let previous = Self.previousSubtitle {
+            previousPair = [["role": "user", "content": previous.source],
+                            ["role": "assistant", "content": previous.translation]]
+        }
         request.httpBody = try JSONSerialization.data(withJSONObject: [
             "model": "plamo-3-translate",
-            "messages": system + examples + Self.speakerGenderExamples(for: text)
+            "messages": system + examples + Self.speakerGenderExamples(for: text) + previousPair
                 + [["role": "user", "content": text]],
             "chat_template_kwargs": ["source_lang": Self.sourceLanguage(for: text),
                                       "target_lang": "ja"],
@@ -693,6 +707,15 @@ final class PlamoTranslator {
         guard let translation = decoded.choices.first?.message.content?
             .trimmingCharacters(in: .whitespacesAndNewlines), !translation.isEmpty else {
             throw TranslationError.emptyTranslation
+        }
+        // The previous line's translation echoed back for a different
+        // line: ask again without it.
+        if let previous = Self.previousSubtitle, prompt == nil,
+           translation == previous.translation, text != previous.source {
+            onDiagnostic?("subtitle_context_echo", [:])
+            return try await Self.$previousSubtitle.withValue(nil) {
+                try await requestTranslation(text, maxTokens: maxTokens)
+            }
         }
         return ReadingPrompt.applyTone(Self.correctKatakana(translation), tone: tone)
     }

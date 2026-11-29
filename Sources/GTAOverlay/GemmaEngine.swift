@@ -1,4 +1,5 @@
 import Foundation
+import Darwin
 
 /// The trial reading-mode engine (supervisor note 0746): Gemma 4 12B
 /// (instruction-tuned, 4-bit MLX, mlx-community/gemma-4-12B-it-4bit)
@@ -31,6 +32,40 @@ final class GemmaEngine {
     }
 
     private var endpoint: URL { URL(string: "http://127.0.0.1:\(port)")! }
+
+    /// Starts the server and runs one short request, so the first book page
+    /// does not wait for the model load (note 1035 C9; 3.3 s measured).
+    func prewarm() async {
+        guard await ensureReady() else { return }
+        let started = Date()
+        _ = try? await translate("Hello.", system: "英語を日本語に訳す。訳文だけ。", maxTokens: 16)
+        onDiagnostic?("gemma_prewarmed", ["ms": Int(Date().timeIntervalSince(started) * 1000)])
+    }
+
+    enum Status { case stopped, starting, ready(bytes: UInt64) }
+
+    /// For the control window: whether the server runs and the memory it
+    /// holds (physical footprint of our server process, model included).
+    var status: Status {
+        lock.lock()
+        let running = process?.isRunning == true
+        let isReady = ready
+        let pid = process?.processIdentifier ?? 0
+        lock.unlock()
+        guard running else { return .stopped }
+        guard isReady else { return .starting }
+        return .ready(bytes: Self.footprint(pid: pid))
+    }
+
+    static func footprint(pid: pid_t) -> UInt64 {
+        var info = rusage_info_v4()
+        let result = withUnsafeMutablePointer(to: &info) { pointer in
+            pointer.withMemoryRebound(to: rusage_info_t?.self, capacity: 1) {
+                proc_pid_rusage(pid, RUSAGE_INFO_V4, $0)
+            }
+        }
+        return result == 0 ? info.ri_phys_footprint : 0
+    }
 
     func stop() {
         lock.lock(); defer { lock.unlock() }

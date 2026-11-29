@@ -177,6 +177,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     /// The in-flight instruction translation; same reasoning.
     private var instructionTask: Task<Void, Never>?
     private var speakerLabels: [String: String] = [:]
+    /// The subtitle shown last, for the next line's context (note 1035 A4).
+    private var lastSubtitleForContext: (source: String, translation: String, at: Date)?
+    /// How long the subtitle on screen stays at least (note 1035 B6).
+    private var minimumHold: TimeInterval = 0.7
+    static let subtitleCache = SubtitleTranslationCache()
+
+    /// The previous line, if it was shown within the last 20 seconds
+    /// (an older line belongs to another conversation).
+    private func previousSubtitleContext() -> PlamoTranslator.PreviousLine? {
+        guard let last = lastSubtitleForContext, Date().timeIntervalSince(last.at) < 20 else { return nil }
+        return PlamoTranslator.PreviousLine(source: last.source, translation: last.translation)
+    }
     private var consecutiveOCRErrors = 0
     private var lastDisplayAt = Date.distantPast
     private var captureAlertShown = false
@@ -305,6 +317,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     /// 「看板・ポスター・ネオンは訳さない」 (note 0746).
     private var signsExcluded = UserDefaults.standard.bool(forKey: "signsExcluded")
     private var atmosphereField: NSTextField?
+    private var gemmaMemoryLabel: NSTextField?
     private var tonePopUp: NSPopUpButton?
     private var enginePopUp: NSPopUpButton?
     private var overlayEnabled = UserDefaults.standard.object(forKey: "overlayEnabled") == nil
@@ -594,6 +607,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         translator.gemma.onDiagnostic = { [weak self] phase, fields in
             self?.logger.record(phase, fields: fields)
         }
+        // Note 1035 C9: with Gemma in use for reading, it is loaded now,
+        // not on the first book page. 「Plamo のみ」 never starts it.
+        prewarmGemmaIfUsed()
+        let gemmaTimer = Timer(timeInterval: 5, repeats: true) { [weak self] _ in self?.updateGemmaStatus() }
+        RunLoop.main.add(gemmaTimer, forMode: .common)
         do { try translator.start() }
         catch {
             fputs("Translation startup: \(error.localizedDescription)\n", stderr)
@@ -956,7 +974,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
                 }
                 }
             } else if self.detector.current.isEmpty {
-                if Date().timeIntervalSince(self.lastDisplayAt) > 0.7 {
+                // Note 1035 B6: a translation stays long enough to be read
+                // (by its length and the user's setting), not just 0.7 s.
+                if Date().timeIntervalSince(self.lastDisplayAt) > self.minimumHold {
                     self.overlay?.clear()
                     self.noteSubtitleCleared()
                 }
@@ -1130,17 +1150,30 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
                 // priority request already in flight. A
                 // cancelled wait is a cancellation, not a
                 // translation failure.
-                guard await self.translationScheduler.acquire(priority: .subtitle) else {
-                    throw CancellationError()
-                }
+                // Same line, same translation (note 1035 A2): a line
+                // read again (the same speech re-detected two seconds
+                // later came back with another wording at 07:44) reuses
+                // its first translation for fifteen minutes.
                 let rawTranslation: String
-                do {
-                    rawTranslation = try await self.translator.translate(job.text)
-                } catch {
+                if let reused = Self.subtitleCache.value(for: job.text) {
+                    rawTranslation = reused
+                    self.logger.record("subtitle_translation_reused", id: job.id, seconds: job.seconds, fields: [:])
+                } else {
+                    guard await self.translationScheduler.acquire(priority: .subtitle) else {
+                        throw CancellationError()
+                    }
+                    let previous = await MainActor.run { self.previousSubtitleContext() }
+                    do {
+                        rawTranslation = try await PlamoTranslator.$previousSubtitle.withValue(previous) {
+                            try await self.translator.translate(job.text)
+                        }
+                    } catch {
+                        self.translationScheduler.release()
+                        throw error
+                    }
                     self.translationScheduler.release()
-                    throw error
+                    Self.subtitleCache.store(rawTranslation, for: job.text)
                 }
-                self.translationScheduler.release()
                 await MainActor.run {
                     // The input was stopped or replaced while this job
                     // was translating: its result belongs to a video that
@@ -1219,6 +1252,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
                                                 "display_latency_ms": job.frameAgeMilliseconds +
                                                     Date().timeIntervalSince(job.detectedAt) * 1_000])
                     print("Translation: \(translation)")
+                    self.lastSubtitleForContext = (job.text, translation, Date())
+                    self.minimumHold = DisplaySettings.minimumHold(for: translation)
                     self.translating = false
                     // Every detected block gets a visible interval, including fast changes.
                     DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { [weak self] in
@@ -1717,6 +1752,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
                                NSBox(), heading("字幕と翻訳"), masterToggle, toggle, snapRow, collectToggle, collectStatus,
                                NSBox(), heading("読むモード（画面全体の文字）"), readingRow, readingCaption]
         views += readingSettings
+        views += [NSBox(), heading("表示（文字の大きさと表示時間）")] + buildDisplaySettings()
         views += [
                                NSBox(), heading("録画（キャプチャ入力のとき）")]
         views += buildRecordControls()
@@ -1825,10 +1861,63 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         engineRow.orientation = .horizontal
         engineRow.spacing = 8
 
+        let gemmaLabel = caption("")
+        gemmaMemoryLabel = gemmaLabel
         let signs = NSButton(checkboxWithTitle: "看板・ポスター・ネオンは訳さない（メニュー・スマホ・本・本体の画面だけ自動で読む）",
                              target: self, action: #selector(toggleSigns))
         signs.state = signsExcluded ? .on : .off
-        return [atmosphereLabel, field, buttons, caption(ReadingPrompt.firstPersonRule), toneRow, engineRow, signs]
+        return [atmosphereLabel, field, buttons, caption(ReadingPrompt.firstPersonRule), toneRow, engineRow,
+                gemmaLabel, signs]
+    }
+
+    /// Display settings (note 1035 B7): sizes and times the user picks.
+    private func buildDisplaySettings() -> [NSView] {
+        func row(_ title: String, _ choices: [(String, Double)], key: String, fallback: Double) -> NSView {
+            let popup = NSPopUpButton(frame: .zero, pullsDown: false)
+            let current = UserDefaults.standard.double(forKey: key) > 0 ? UserDefaults.standard.double(forKey: key) : fallback
+            for (index, choice) in choices.enumerated() {
+                popup.addItem(withTitle: choice.0)
+                popup.lastItem?.representedObject = [key, choice.1] as [Any]
+                if abs(choice.1 - current) < 0.001 { popup.selectItem(at: index) }
+            }
+            popup.target = self
+            popup.action = #selector(changeDisplaySetting(_:))
+            let stack = NSStackView(views: [NSTextField(labelWithString: title), popup])
+            stack.orientation = .horizontal
+            stack.spacing = 8
+            return stack
+        }
+        return [row("字幕の文字サイズ", DisplaySettings.scaleChoices, key: DisplaySettings.subtitleScaleKey, fallback: 1),
+                row("字幕の最低表示時間", DisplaySettings.holdChoices, key: DisplaySettings.subtitleHoldKey, fallback: 1),
+                row("読む表示の文字サイズ", DisplaySettings.scaleChoices, key: DisplaySettings.readingScaleKey, fallback: 1),
+                row("読む表示のページ送り", DisplaySettings.pageChoices, key: DisplaySettings.pageSecondsKey, fallback: 8),
+                caption("読む表示は文字を下限より小さくせず、入りきらない分はページに分けて自動で送ります")]
+    }
+
+    @objc private func changeDisplaySetting(_ sender: NSPopUpButton) {
+        guard let pair = sender.selectedItem?.representedObject as? [Any],
+              let key = pair.first as? String, let value = pair.last as? Double else { return }
+        UserDefaults.standard.set(value, forKey: key)
+        logger.record("display_setting_changed", fields: ["setting": key, "value": value])
+        overlay?.contentView?.needsDisplay = true
+    }
+
+    private func prewarmGemmaIfUsed() {
+        guard ReadingPrompt.current().engine != .plamo, GemmaEngine.isInstalled, let translator else { return }
+        Task.detached { await translator.gemma.prewarm() }
+    }
+
+    private func updateGemmaStatus() {
+        guard let label = gemmaMemoryLabel, let translator else { return }
+        switch translator.gemma.status {
+        case .stopped:
+            label.stringValue = ReadingPrompt.current().engine == .plamo
+                ? "Gemma 4 12B: 停止中（Plamo のみ）" : "Gemma 4 12B: 停止中"
+        case .starting:
+            label.stringValue = "Gemma 4 12B: 読み込み中…"
+        case .ready(let bytes):
+            label.stringValue = String(format: "Gemma 4 12B: 待機中・メモリ約 %.1f GB", Double(bytes) / 1_073_741_824)
+        }
     }
 
     @objc private func saveAtmosphere() {
@@ -1857,7 +1946,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         let engine: ReadingPrompt.Engine = index == 0 ? .bookGemma : index == 1 ? .plamo : .gemma
         UserDefaults.standard.set(engine.rawValue, forKey: ReadingPrompt.engineKey)
         Self.readingCache.clear()
-        if engine == .plamo { translator?.gemma.stop() }
+        if engine == .plamo { translator?.gemma.stop() } else { prewarmGemmaIfUsed() }
+        updateGemmaStatus()
         logger.record("reading_setting_changed", fields: ["setting": "engine", "value": engine.rawValue])
     }
 
@@ -3435,7 +3525,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             readingOverlay?.show(blocks: kind == .messagesPanel ? [] : Self.chipBlocks(results, logger: logger),
                                  videoSize: videoSize)
         }
-        logger.record("reading_layout", fields: ["kind": kind.rawValue, "blocks": results.count])
+        var layoutFields = ReadingLayout.layoutFeatures(results.map(\.source))
+        layoutFields["kind"] = kind.rawValue
+        layoutFields["blocks"] = results.count
+        logger.record("reading_layout", fields: layoutFields)
     }
 
     static func chipBlocks(_ results: [(source: String, translation: String, bounds: CGRect)],
@@ -3640,7 +3733,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     /// "m Game", "• Store", "[6] Photo Studio"). An all-hint line
     /// becomes empty and is skipped.
     static func cleanReadingLine(_ line: String) -> String {
-        var tokens = line.trimmingCharacters(in: .whitespaces)
+        // Known OCR misreads first (note 1035 A3).
+        var tokens = OCRFixes.apply(line).trimmingCharacters(in: .whitespaces)
             .split(whereSeparator: { $0 == " " || $0 == "\t" }).map(String.init)
         let isHint: (String) -> Bool = { token in
             if buttonHintTokens.contains(token.lowercased()) { return true }
@@ -3651,6 +3745,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         }
         while let first = tokens.first, isHint(first) { tokens.removeFirst() }
         while let last = tokens.last, isHint(last) { tokens.removeLast() }
+        // A whole line that is a dictionary entry is kept as it is: the
+        // rules below cut "NO PARKING" to "PARKING" and split "South
+        // Vice-Dale County" at "Vice-Dale" (note 1035 A1).
+        if tokens.count >= 2, readingTerms[tokens.joined(separator: " ").lowercased()] != nil {
+            return tokens.joined(separator: " ")
+        }
         // A stroke-shaped icon read as "I", "II", "l" or "|" in front
         // of a known menu label ("I Settings" -> 「秘密の隠し場所！」,
         // "II Map"; notes 2215, 2223). "I" is otherwise kept as a word.
@@ -4539,6 +4639,10 @@ if let index = CommandLine.arguments.firstIndex(of: "--data-check") {
     }
     exit(0)
 }
+if let index = CommandLine.arguments.firstIndex(of: "--subtitle-context-bench"),
+   index + 2 < CommandLine.arguments.count {
+    runSubtitleContextBench(input: CommandLine.arguments[index + 1], output: CommandLine.arguments[index + 2])
+}
 if let index = CommandLine.arguments.firstIndex(of: "--reading-engine-bench"),
    index + 2 < CommandLine.arguments.count {
     runReadingEngineBench(input: CommandLine.arguments[index + 1], output: CommandLine.arguments[index + 2])
@@ -4622,5 +4726,40 @@ final class ReadingTranslationCache {
             for old in order.prefix(limit / 2) { entries[old] = nil }
             order.removeFirst(limit / 2)
         }
+    }
+}
+
+
+/// Subtitle translations by normalized source (note 1035 A2): case,
+/// spacing and punctuation do not make a new line. Fifteen minutes, 400
+/// lines.
+final class SubtitleTranslationCache {
+    private let lock = NSLock()
+    private var entries: [String: (translation: String, at: Date)] = [:]
+    static let lifetime: TimeInterval = 900
+
+    static func key(_ text: String) -> String {
+        text.lowercased().split(whereSeparator: { !($0.isLetter || $0.isNumber) }).joined(separator: " ")
+    }
+
+    func value(for text: String) -> String? {
+        let key = Self.key(text)
+        lock.lock(); defer { lock.unlock() }
+        guard let entry = entries[key], Date().timeIntervalSince(entry.at) < Self.lifetime else { return nil }
+        return entry.translation
+    }
+
+    func store(_ translation: String, for text: String) {
+        let key = Self.key(text)
+        guard !key.isEmpty, !translation.isEmpty else { return }
+        lock.lock(); defer { lock.unlock() }
+        if entries.count >= 400 {
+            let now = Date()
+            entries = entries.filter { now.timeIntervalSince($0.value.at) < Self.lifetime }
+            if entries.count >= 400, let oldest = entries.min(by: { $0.value.at < $1.value.at })?.key {
+                entries[oldest] = nil
+            }
+        }
+        entries[key] = (translation, Date())
     }
 }

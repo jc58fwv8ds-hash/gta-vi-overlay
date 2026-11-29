@@ -44,10 +44,13 @@ final class ScreenAnalysisTests: XCTestCase {
         XCTAssertEqual(ruled.blocks.count, 2)
         let store = [ScreenOCR.Block(text: "PlayStation Store", bounds: .zero),
                      ScreenOCR.Block(text: "PSS * Extra", bounds: .zero),
+                     ScreenOCR.Block(text: "Lkx Qz", bounds: .zero),
                      ScreenOCR.Block(text: "Download the latest system software to keep playing", bounds: .zero)]
         let system = AppDelegate.applyScreenRules(store, analysis: .init(purple: false, phoneRect: nil))
         XCTAssertTrue(system.system)
-        XCTAssertEqual(system.blocks.map(\.text), ["Download the latest system software to keep playing"])
+        // Since note 1035 A3 "PSS" is read as "PS+", a dictionary entry
+        // (PS Plus エクストラ), so that scrap is kept; others still go.
+        XCTAssertEqual(system.blocks.map(\.text), ["PSS * Extra", "Download the latest system software to keep playing"])
     }
 
     /// Real frames: the misuzu phone shot and our own recordings. Prints

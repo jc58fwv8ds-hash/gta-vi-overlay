@@ -33,6 +33,8 @@ final class ReadingPanel: NSWindow {
 
     override func orderOut(_ sender: Any?) {
         super.orderOut(sender)
+        pageTimer?.invalidate()
+        pageTimer = nil
         Self.setMirror(visible: false)
     }
 
@@ -50,6 +52,11 @@ final class ReadingPanel: NSWindow {
     private let scroll: NSScrollView
     private var area: NSRect?
     private var lines: [String] = []
+    /// Pages of the list (note 1035 B5): rows that do not fit the box at
+    /// the set size go to the next page, turned every few seconds.
+    private var allShown: [(line: String, source: String)] = []
+    private var pageIndex = 0
+    private var pageTimer: Timer?
 
     init() {
         scroll = NSTextView.scrollableTextView()
@@ -151,12 +158,36 @@ final class ReadingPanel: NSWindow {
         let shown = ordered.map { (line: ReadingLayout.panelLine(source: $0.source, translation: $0.translation),
                                    source: $0.source) }
             .filter { !$0.line.isEmpty }
-        lines = shown.map(\.line)
-        Self.setMirror(blocks: shown.map { (translation: $0.line, source: $0.source) })
+        allShown = shown
+        pageIndex = 0
+        pageTimer?.invalidate()
+        pageTimer = nil
+        renderPage()
+    }
+
+    private func renderPage() {
+        let area = self.area ?? NSRect(x: 0, y: 0, width: 1600, height: 900)
+        let font = ReadingLayout.panelFontSize(for: area)
+        let pages = ReadingLayout.pages(allShown, size: ReadingLayout.panelRowsPerPage(area: area, fontSize: font))
+        if pageIndex >= pages.count { pageIndex = 0 }
+        let page = pages[pageIndex]
+        let label = pages.count > 1 ? "\(pageIndex + 1)/\(pages.count)" : nil
+        lines = page.map(\.line)
+        var mirror = page.map { (translation: $0.line, source: $0.source) }
+        if let label { mirror.append((translation: label, source: ReadingLayout.pageMarker)) }
+        Self.setMirror(blocks: mirror)
         place()
-        let font = ReadingLayout.panelFontSize(for: area ?? NSRect(x: 0, y: 0, width: 1600, height: 900))
-        textView.textStorage?.setAttributedString(ReadingLayout.panelText(lines: lines, fontSize: font))
+        textView.textStorage?.setAttributedString(ReadingLayout.panelText(lines: lines, fontSize: font, pageLabel: label))
         textView.scroll(.zero)
+        if pages.count > 1, pageTimer == nil {
+            let timer = Timer(timeInterval: DisplaySettings.readingPageSeconds, repeats: true) { [weak self] _ in
+                guard let self else { return }
+                self.pageIndex += 1
+                self.renderPage()
+            }
+            RunLoop.main.add(timer, forMode: .common)
+            pageTimer = timer
+        }
     }
 
     /// The panel's content as an image (test rendering).

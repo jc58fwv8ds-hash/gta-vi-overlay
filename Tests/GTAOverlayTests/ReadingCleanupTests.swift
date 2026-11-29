@@ -393,4 +393,30 @@ final class ReadingCleanupTests: XCTestCase {
         for _ in 0..<200 { _ = translator.conditionalSlang(in: line) }
         XCTAssertLessThan(Date().timeIntervalSince(start) / 200, 0.002)
     }
+
+    /// Note 1035 A1/A3/B8.
+    func testNote1035Rules() {
+        XCTAssertEqual(AppDelegate.lookupTermForTest(AppDelegate.cleanReadingLine("EXIT ONLY")), "出口専用")
+        XCTAssertEqual(AppDelegate.lookupTermForTest(AppDelegate.cleanReadingLine("EXIT")), "閉じる")
+        XCTAssertEqual(AppDelegate.lookupTermForTest(AppDelegate.cleanReadingLine("PARK HERE")), "ここに駐車")
+        XCTAssertEqual(AppDelegate.lookupTermForTest(AppDelegate.cleanReadingLine("NO PARKING")), "駐車禁止")
+        XCTAssertEqual(AppDelegate.lookupTermForTest(AppDelegate.cleanReadingLine("WORK FOR KENTON")), "ケントンの仕事をする")
+        XCTAssertEqual(AppDelegate.lookupTermForTest(AppDelegate.cleanReadingLine("DISABLE AUTO DRIVE O")), "自動運転をオフ")
+        XCTAssertEqual(AppDelegate.lookupTermForTest(AppDelegate.cleanReadingLine("CARL CHANT")), "カール・チャント")
+        XCTAssertEqual(AppDelegate.lookupTermForTest(AppDelegate.cleanReadingLine("South Vice-Dale County")), "サウス・ヴァイスデール郡")
+        XCTAssertEqual(AppDelegate.lookupTermForTest("new levels of leonida unlocked"), "レオナイダの新境地、解禁")
+        XCTAssertEqual(AppDelegate.lookupTermForTest("WANTED FOR SHITTING EVERYWHERE 'THE SHIT BEAST' 999-BAD-GUYS"),
+                       "指名手配：所かまわずクソをした罪で「クソの獣」 999-BAD-GUYS")
+        // OCR fixes (data/ocr-fixes.json), whole tokens only.
+        XCTAssertEqual(OCRFixes.apply("PSS * Extra", table: ["PSS": "PS+", "NARNING": "WARNING"]), "PS+ * Extra")
+        XCTAssertEqual(OCRFixes.apply("NARNING!", table: ["NARNING": "WARNING"]), "WARNING!")
+        XCTAssertEqual(OCRFixes.apply("PSSST", table: ["PSS": "PS+"]), "PSSST")
+        XCTAssertEqual(AppDelegate.lookupTermForTest(AppDelegate.cleanReadingLine("PSS * Extra")), "PS Plus エクストラ")
+        XCTAssertEqual(AppDelegate.cleanReadingLine("NARNING"), "WARNING")
+        // B8: the 07:48 sign screen is not a message screen; phone threads still are.
+        XCTAssertEqual(AppDelegate.readingLayoutKind(["NARNING\nPARK HERE® DO NOT", "NO\nSMOKING"]), .panelAndChips)
+        XCTAssertEqual(AppDelegate.readingLayoutKind(["Donnie\nWe hate it.", "Cal\nKeep it down."]), .messagesPanel)
+        // A2: normalization for the subtitle cache.
+        XCTAssertEqual(SubtitleTranslationCache.key("Cal: So, uh -- why?"), SubtitleTranslationCache.key("cal so uh why"))
+    }
 }

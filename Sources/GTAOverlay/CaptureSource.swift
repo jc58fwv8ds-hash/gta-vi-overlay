@@ -1445,7 +1445,8 @@ final class CaptureSource: NSObject, InputSource, AVCaptureVideoDataOutputSample
         guard width > 0, height > 0 else { return nil }
         var composed = CIImage(cvPixelBuffer: source)
         if !panel.isEmpty {
-            let key = (book ? "book\u{3}" : "") + panel.map { $0.translation + "\u{1}" + $0.source }.joined(separator: "\u{2}")
+            // The size setting is part of the key (note 1035 B7).
+            let key = "\(DisplaySettings.readingScale)\u{4}" + (book ? "book\u{3}" : "") + panel.map { $0.translation + "\u{1}" + $0.source }.joined(separator: "\u{2}")
             let panelImage: CIImage
             if let cache = burnInPanelCache, cache.key == key,
                cache.width == width, cache.height == height {
@@ -1460,7 +1461,8 @@ final class CaptureSource: NSObject, InputSource, AVCaptureVideoDataOutputSample
         }
         if !text.isEmpty {
             let plate: CIImage
-            if let cache = burnInPlateCache, cache.text == text,
+            let plateKey = "\(DisplaySettings.subtitleScale)\u{4}" + text
+            if let cache = burnInPlateCache, cache.text == plateKey,
                cache.width == width, cache.height == height {
                 plate = cache.image
             } else {
@@ -1469,7 +1471,7 @@ final class CaptureSource: NSObject, InputSource, AVCaptureVideoDataOutputSample
                                                               frameHeight: height)
                 else { return nil }
                 plate = rendered
-                burnInPlateCache = (text, rendered, width, height)
+                burnInPlateCache = (plateKey, rendered, width, height)
             }
             composed = plate.composited(over: composed)
         }
@@ -1536,12 +1538,14 @@ final class CaptureSource: NSObject, InputSource, AVCaptureVideoDataOutputSample
                                    frameWidth: Int, frameHeight: Int, book: Bool = false) -> CIImage? {
         let width = CGFloat(frameWidth), height = CGFloat(frameHeight)
         let frame = NSRect(x: 0, y: 0, width: width, height: height)
+        let unpacked = ReadingLayout.unpackMirror(blocks)
         if book {
-            let pending = blocks.last.map { $0.translation.isEmpty && $0.source.isEmpty } ?? false
-            let paragraphs = blocks.map(\.translation).filter { !$0.isEmpty }
+            let pending = unpacked.pending
+            let paragraphs = unpacked.entries.map(\.translation).filter { !$0.isEmpty }
             let box = ReadingLayout.bookBox(in: frame)
             let layout = ReadingLayout.bookLayout(paragraphs: paragraphs, pending: pending,
                                                   box: box.size, growRight: false)
+            layout.pageLabel = unpacked.page
             return renderCanvas(width: frameWidth, height: frameHeight) {
                 ReadingLayout.background.setFill()
                 NSBezierPath(roundedRect: box, xRadius: 12, yRadius: 12).fill()
@@ -1551,11 +1555,11 @@ final class CaptureSource: NSObject, InputSource, AVCaptureVideoDataOutputSample
                 }
             }
         }
-        var lines = blocks.map(\.translation).filter { !$0.isEmpty }
+        var lines = unpacked.entries.map(\.translation).filter { !$0.isEmpty }
         // Above the burned subtitle plate (bottom 5.5-15 % of the frame).
         let area = NSRect(x: 0, y: height * 0.17, width: width, height: height * 0.83)
         var font = ReadingLayout.panelFontSize(for: frame)
-        let floor = max(11, height * 0.018)
+        let floor = max(11, height * 0.018) * DisplaySettings.readingScale
         func box(for count: Int, _ font: CGFloat) -> NSRect {
             ReadingLayout.panelBox(in: NSRect(x: 0, y: area.minY, width: width, height: height - area.minY),
                                    lineCount: count, fontSize: font)
@@ -1572,7 +1576,7 @@ final class CaptureSource: NSObject, InputSource, AVCaptureVideoDataOutputSample
             lines = Array(lines.prefix(fit)) + ["…ほか \(rest) 件"]
         }
         let panel = box(for: lines.count, font)
-        let text = ReadingLayout.panelText(lines: lines, fontSize: font)
+        let text = ReadingLayout.panelText(lines: lines, fontSize: font, pageLabel: unpacked.page)
         return renderCanvas(width: frameWidth, height: frameHeight) {
             ReadingLayout.background.setFill()
             NSBezierPath(roundedRect: panel, xRadius: 8, yRadius: 8).fill()
@@ -1583,7 +1587,7 @@ final class CaptureSource: NSObject, InputSource, AVCaptureVideoDataOutputSample
 
     static func renderSubtitlePlate(text: String, frameWidth: Int,
                                             frameHeight: Int) -> CIImage? {
-        let fontSize = CGFloat(frameHeight) * 0.037
+        let fontSize = CGFloat(frameHeight) * 0.037 * DisplaySettings.subtitleScale
         let paragraph = NSMutableParagraphStyle()
         paragraph.alignment = .center
         paragraph.lineSpacing = fontSize * 0.18

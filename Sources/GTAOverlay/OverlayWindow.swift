@@ -57,7 +57,9 @@ private final class TranslationView: NSView {
     override func draw(_ dirtyRect: NSRect) {
         guard !translation.isEmpty else { return }
         let maxWidth = bounds.width * 0.78
-        let font = NSFont.systemFont(ofSize: max(18, min(26, bounds.width / 45)), weight: .semibold)
+        // Size setting (note 1035 B7) on top of the window-relative size.
+        let font = NSFont.systemFont(ofSize: max(18, min(26, bounds.width / 45)) * DisplaySettings.subtitleScale,
+                                     weight: .semibold)
         let paragraph = NSMutableParagraphStyle()
         paragraph.alignment = .center
         paragraph.lineBreakMode = .byWordWrapping

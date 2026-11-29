@@ -98,7 +98,7 @@ private final class ReadingLabelsView: NSView {
         guard videoRect.width > 0, videoRect.height > 0 else { return }
         // +0.5 pt over the original scale (user request 2026-11-28:
         // the chips read slightly small at TV distance).
-        let font = NSFont.systemFont(ofSize: max(12, min(16.5, bounds.width / 78 + 0.5)),
+        let font = NSFont.systemFont(ofSize: max(12, min(16.5, bounds.width / 78 + 0.5)) * DisplaySettings.readingScale,
                                      weight: .medium)
         let paragraph = NSMutableParagraphStyle()
         paragraph.lineBreakMode = .byWordWrapping

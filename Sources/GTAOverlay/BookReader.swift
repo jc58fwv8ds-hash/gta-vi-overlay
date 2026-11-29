@@ -14,6 +14,10 @@ final class BookReaderWindow: NSPanel {
     private let pageView = BookPageView()
     private var entries: [(translation: String, source: String)] = []
     private var expected = 0
+    /// Pages (note 1035 B5): a page that does not fit at the floor size is
+    /// split, and the pages turn every few seconds (display setting).
+    private var pageIndex = 0
+    private var pageTimer: Timer?
 
     // Mirror for the recorder (burned into recorded frames while the
     // view is up), read off the capture frame queue.
@@ -29,8 +33,12 @@ final class BookReaderWindow: NSPanel {
     static func blocksForRecording() -> [(translation: String, source: String)] {
         mirrorLock.lock(); defer { mirrorLock.unlock() }
         guard mirroredVisible else { return [] }
-        return mirroredPending ? mirrored + [(translation: "", source: "")] : mirrored
+        var out = mirrored
+        if let label = mirroredPage { out.append((translation: label, source: ReadingLayout.pageMarker)) }
+        if mirroredPending { out.append((translation: "", source: "")) }
+        return out
     }
+    private static var mirroredPage: String?
     private static func setMirror(_ entries: [(translation: String, source: String)]? = nil,
                                   pending: Bool? = nil, visible: Bool? = nil) {
         mirrorLock.lock()
@@ -87,6 +95,9 @@ final class BookReaderWindow: NSPanel {
     func beginPage(expectedBlocks: Int) {
         entries = []
         expected = expectedBlocks
+        pageIndex = 0
+        pageTimer?.invalidate()
+        pageTimer = nil
         render()
         scroll.contentView.scroll(to: .zero)
         orderFrontRegardless()
@@ -102,28 +113,48 @@ final class BookReaderWindow: NSPanel {
             entries.append((translation: trimmed, source: source))
         }
         render()
-        Self.setMirror(entries, pending: entries.count < expected)
     }
 
     func finishPage() {
         expected = entries.count
         render()
-        Self.setMirror(entries, pending: false)
     }
 
     override func orderOut(_ sender: Any?) {
         super.orderOut(sender)
+        pageTimer?.invalidate()
+        pageTimer = nil
         Self.setMirror(visible: false)
     }
 
     private func render() {
         let size = scroll.contentSize.width > 0 ? scroll.contentSize : frame.size
-        let layout = ReadingLayout.bookLayout(paragraphs: entries.map(\.translation),
-                                              pending: entries.count < expected,
-                                              box: size, growRight: true)
+        let pending = entries.count < expected
+        let pages = ReadingLayout.bookPages(paragraphs: entries.map(\.translation), box: size)
+        if pageIndex >= pages.count { pageIndex = 0 }
+        let page = pages[pageIndex]
+        let layout = ReadingLayout.bookLayout(paragraphs: page, pending: pending, box: size, growRight: true)
+        let label = pages.count > 1 ? "\(pageIndex + 1)/\(pages.count)" : nil
+        layout.pageLabel = label
         pageView.layout = layout
         pageView.frame = NSRect(x: 0, y: 0, width: size.width, height: layout.neededHeight)
         pageView.needsDisplay = true
+        // The recorder burns the page on screen.
+        let shown = Set(page)
+        Self.mirrorLock.lock(); Self.mirroredPage = label; Self.mirrorLock.unlock()
+        Self.setMirror(entries.filter { shown.contains($0.translation) }, pending: pending)
+        if pages.count > 1, pageTimer == nil {
+            let timer = Timer(timeInterval: DisplaySettings.readingPageSeconds, repeats: true) { [weak self] _ in
+                guard let self else { return }
+                self.pageIndex += 1
+                self.render()
+            }
+            RunLoop.main.add(timer, forMode: .common)
+            pageTimer = timer
+        } else if pages.count <= 1 {
+            pageTimer?.invalidate()
+            pageTimer = nil
+        }
     }
 
     /// The page as drawn (test rendering).

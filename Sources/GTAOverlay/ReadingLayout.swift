@@ -35,6 +35,8 @@ enum ReadingLayout {
         let fits: Bool
         /// Height the content needs (more than the box when it does not fit).
         let neededHeight: CGFloat
+        /// "2/3" when the page is one of several (note 1035 B5).
+        var pageLabel: String?
 
         init(paragraphs: [String], pending: Bool, box: NSSize, fontSize: CGFloat, growRight: Bool) {
             self.pending = pending
@@ -81,8 +83,10 @@ enum ReadingLayout {
             let leftHeader = pending ? "読み物モード：翻訳中..." : "読み物モード"
             (leftHeader as NSString).draw(at: NSPoint(x: origin.x + padding, y: headerY),
                                           withAttributes: headerAttributes)
-            if pending {
-                let note = "...（続きを翻訳中）" as NSString
+            let rightHeader = [pageLabel.map { "ページ \($0)" }, pending ? "...（続きを翻訳中）" : nil]
+                .compactMap { $0 }.joined(separator: "　")
+            if !rightHeader.isEmpty {
+                let note = rightHeader as NSString
                 let width = note.size(withAttributes: headerAttributes).width
                 note.draw(at: NSPoint(x: origin.x + boxSize.width - padding - width, y: headerY),
                           withAttributes: headerAttributes)
@@ -102,10 +106,41 @@ enum ReadingLayout {
     /// The largest reading size (down to a floor) at which the page fits
     /// both columns; below the floor the page keeps the floor size and
     /// the right column runs on (the window scrolls; nothing is cut).
+    /// The reading sizes for a box, with the user's size setting (note
+    /// 1035 B7). The floor is never undercut (B5): what does not fit at
+    /// the floor goes to another page.
+    static func bookSizes(box: NSSize, scale: Double = DisplaySettings.readingScale) -> (largest: CGFloat, smallest: CGFloat) {
+        let largest = max(14, min(30, box.height * 0.031)) * scale
+        let smallest = max(11, box.height * 0.022) * scale
+        return (largest, min(smallest, largest))
+    }
+
+    /// The page's paragraphs split into pages that each fit both columns
+    /// at the floor size or larger (note 1035 B5, misuzu's rule: no type
+    /// below the floor; page instead). A paragraph too long for a page on
+    /// its own still gets a page of its own.
+    static func bookPages(paragraphs: [String], box: NSSize,
+                          scale: Double = DisplaySettings.readingScale) -> [[String]] {
+        let floor = bookSizes(box: box, scale: scale).smallest
+        var pages: [[String]] = []
+        var current: [String] = []
+        for paragraph in paragraphs {
+            let candidate = current + [paragraph]
+            let layout = BookLayout(paragraphs: candidate, pending: false, box: box, fontSize: floor, growRight: false)
+            if layout.fits || current.isEmpty {
+                current = candidate
+            } else {
+                pages.append(current)
+                current = [paragraph]
+            }
+        }
+        if !current.isEmpty || pages.isEmpty { pages.append(current) }
+        return pages
+    }
+
     static func bookLayout(paragraphs: [String], pending: Bool, box: NSSize,
                            growRight: Bool) -> BookLayout {
-        let largest = max(14, min(30, box.height * 0.031))
-        let smallest = max(11, box.height * 0.022)
+        let (largest, smallest) = bookSizes(box: box)
         var size = largest
         while true {
             let layout = BookLayout(paragraphs: paragraphs, pending: pending, box: box,
@@ -142,6 +177,12 @@ enum ReadingLayout {
     static func looksLikeName(_ line: String) -> Bool {
         let trimmed = line.trimmingCharacters(in: .whitespaces)
         guard trimmed.count <= 28, let last = trimmed.last, !".!?,:;".contains(last) else { return false }
+        // Senders are written in Title Case; an ALL-CAPS line is a sign or a
+        // label: at 07:48 (note 1035 B8) the blocks "NARNING / PARK HERE® DO
+        // NOT" and "NO / SMOKING" made a sign a message screen.
+        let letters = trimmed.filter(\.isLetter)
+        if letters.count >= 2, letters == letters.uppercased() { return false }
+        if signWords.contains(where: { trimmed.lowercased().hasPrefix($0) }) { return false }
         let words = trimmed.replacingOccurrences(of: "(", with: " ")
             .replacingOccurrences(of: ")", with: " ")
             .split(separator: " ")
@@ -163,16 +204,28 @@ enum ReadingLayout {
                       width: width, height: height)
     }
 
-    static func panelFontSize(for area: NSRect) -> CGFloat {
-        max(12, min(26, area.height * 0.027))
+    static func panelFontSize(for area: NSRect, scale: Double = DisplaySettings.readingScale) -> CGFloat {
+        max(12, min(26, area.height * 0.027)) * scale
+    }
+
+    /// Lines per page of the list: as many rows as the 80 % box holds
+    /// (note 1035 B5: the list pages instead of shrinking).
+    static func panelRowsPerPage(area: NSRect, fontSize: CGFloat) -> Int {
+        max(3, Int((area.height * 0.8 - fontSize * 3.6) / (fontSize * 1.75)))
+    }
+
+    static func pages<T>(_ items: [T], size: Int) -> [[T]] {
+        guard size > 0, items.count > size else { return [items] }
+        return stride(from: 0, to: items.count, by: size).map { Array(items[$0..<min($0 + size, items.count)]) }
     }
 
     /// One truncated line per entry under a small header.
-    static func panelText(lines: [String], fontSize: CGFloat) -> NSAttributedString {
+    static func panelText(lines: [String], fontSize: CGFloat, pageLabel: String? = nil) -> NSAttributedString {
         let out = NSMutableAttributedString()
         let header = NSMutableParagraphStyle()
         header.paragraphSpacing = fontSize * 0.55
-        out.append(NSAttributedString(string: "読み物モード\n", attributes: [
+        let title = pageLabel.map { "読み物モード（\($0)）" } ?? "読み物モード"
+        out.append(NSAttributedString(string: title + "\n", attributes: [
             .font: NSFont.systemFont(ofSize: fontSize * 0.62),
             .foregroundColor: headerColor, .paragraphStyle: header,
         ]))
@@ -200,6 +253,26 @@ enum ReadingLayout {
             }.count >= 2
     }
 
+    static let signWords = ["no ", "do not", "don't", "warning", "caution", "danger", "exit", "keep ", "stop",
+                            "private", "authorized", "park", "tow"]
+
+    /// What decided the layout, for the reading_layout log (note 1035 B8).
+    static func layoutFeatures(_ sources: [String]) -> [String: Any] {
+        let lines = sources.flatMap { $0.components(separatedBy: .newlines) }
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+        let handles = lines.filter { $0.hasPrefix("@") && $0.count >= 3 && !$0.contains(" ") }.count
+        let header = lines.contains { ["messages", "message"].contains($0.lowercased()) }
+        let named = sources.filter { source in
+            let parts = source.components(separatedBy: .newlines).filter { !$0.trimmingCharacters(in: .whitespaces).isEmpty }
+            return parts.count >= 2 && looksLikeName(parts[0])
+        }.count
+        let capsLines = lines.filter { line in
+            let l = line.filter(\.isLetter); return l.count >= 4 && l == l.uppercased()
+        }.count
+        return ["handles": handles, "messages_header": header, "named_blocks": named,
+                "caps_lines": capsLines, "lines": lines.count]
+    }
+
     /// A message thread or list: a "Messages" heading, or two or more
     /// blocks that start with a sender name. Listed in the panel only;
     /// chips over the phone's bubbles are left out (ref-misuzu-phone-messages.jpg).
@@ -222,6 +295,23 @@ enum ReadingLayout {
     }
 
     // MARK: - Recording
+
+    /// Page label carried in a recording mirror: an entry with this source.
+    static let pageMarker = "\u{0}page"
+
+    /// Splits a mirror into (entries, pending, page label).
+    static func unpackMirror(_ blocks: [(translation: String, source: String)])
+        -> (entries: [(translation: String, source: String)], pending: Bool, page: String?) {
+        var entries: [(translation: String, source: String)] = []
+        var pending = false
+        var page: String?
+        for block in blocks {
+            if block.source == pageMarker { page = block.translation }
+            else if block.source.isEmpty, block.translation.isEmpty { pending = true }
+            else { entries.append(block) }
+        }
+        return (entries, pending, page)
+    }
 
     /// Runs `draw` with the current context flipped (top-left origin),
     /// for the layout manager, inside an unflipped canvas of `height`.

@@ -74,3 +74,41 @@ func runReadingEngineBench(input: String, output: String) -> Never {
     semaphore.wait()
     exit(0)
 }
+
+/// `--subtitle-context-bench <lines.json> <out.json>` (note 1035 A4): the
+/// same consecutive subtitle lines translated without and with the
+/// previous line as context, timed, on a private Plamo (port 18092).
+func runSubtitleContextBench(input: String, output: String) -> Never {
+    let semaphore = DispatchSemaphore(value: 0)
+    Task {
+        defer { semaphore.signal() }
+        guard let data = FileManager.default.contents(atPath: input),
+              let lines = try? JSONDecoder().decode([String].self, from: data) else { print("bench: bad input"); return }
+        let model = URL(fileURLWithPath: NSHomeDirectory())
+            .appendingPathComponent("Models/plamo-3-translate-0.8b-gguf/plamo-3-translate-0.8b-Q4_K_M.gguf")
+        let translator = PlamoTranslator(modelURL: model, port: 18092)
+        do { try translator.start() } catch { print("bench: plamo start failed"); return }
+        defer { translator.stop() }
+        _ = try? await translator.translate("Hello.")
+        var rows: [[String: Any]] = []
+        var previous: PlamoTranslator.PreviousLine?
+        for line in lines {
+            var start = Date()
+            let base = (try? await translator.translate(line)) ?? "（失敗）"
+            let baseMs = Int(Date().timeIntervalSince(start) * 1000)
+            start = Date()
+            let withContext = await PlamoTranslator.$previousSubtitle.withValue(previous) {
+                (try? await translator.translate(line)) ?? "（失敗）"
+            }
+            let contextMs = Int(Date().timeIntervalSince(start) * 1000)
+            rows.append(["source": line, "base": base, "base_ms": baseMs, "context": withContext, "context_ms": contextMs])
+            previous = PlamoTranslator.PreviousLine(source: line, translation: withContext)
+        }
+        if let json = try? JSONSerialization.data(withJSONObject: rows, options: [.prettyPrinted]) {
+            FileManager.default.createFile(atPath: output, contents: json)
+        }
+        print("bench: \(rows.count) lines")
+    }
+    semaphore.wait()
+    exit(0)
+}
