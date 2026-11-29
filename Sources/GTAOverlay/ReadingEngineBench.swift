@@ -24,14 +24,29 @@ func runReadingEngineBench(input: String, output: String) -> Never {
         let prompt = ReadingPrompt(atmosphere: ReadingPrompt.defaultAtmosphere, tone: .original, engine: .plamo)
         var gemmaPrompt = prompt
         gemmaPrompt.engine = .gemma
+        // Cleaned and joined into units as the reading path does (note
+        // 1035 C11): wrapped prose lines become one sentence; a line that
+        // ends a sentence, or a standalone label, closes its unit. Sent
+        // with its OCR line breaks, a page came back with a different
+        // line count and fell into the per-line retries (43 s).
         func clean(_ text: String) -> String {
-            text.components(separatedBy: .newlines).map(AppDelegate.cleanReadingLine)
-                .filter { !$0.isEmpty }.joined(separator: "\n")
+            var units: [String] = []
+            var open = false
+            for line in text.components(separatedBy: .newlines).map(AppDelegate.cleanReadingLine) where !line.isEmpty {
+                let label = AppDelegate.isStandaloneLabelForBench(line)
+                if open, !label, let last = units.last, !".!?…".contains(last.last ?? " ") {
+                    units[units.count - 1] = last + " " + line
+                } else {
+                    units.append(line)
+                }
+                open = !label
+            }
+            return units.joined(separator: "\n")
         }
         func timed(_ text: String, _ prompt: ReadingPrompt?) async -> (String, Int) {
             let start = Date()
             let out = await PlamoTranslator.$readingPrompt.withValue(prompt) {
-                (try? await translator.translate(text, maxTokens: 1024)) ?? "（失敗）"
+                (try? await translator.translate(text, maxTokens: AppDelegate.readingTokenLimit(for: text))) ?? "（失敗）"
             }
             return (out, Int(Date().timeIntervalSince(start) * 1000))
         }

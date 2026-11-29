@@ -3449,6 +3449,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     /// subtitle queue drains, requests now queue by priority
     /// and a subtitle that arrives mid-read is next in line
     /// the moment the current request returns.
+    /// Generation cap for one reading request (note 1035 C10): a Japanese
+    /// rendering runs well under one token per English character, so the
+    /// source length plus a margin bounds a runaway generation (a looping
+    /// model held the shared server for the whole cap before: 1,024 tokens
+    /// for any block) without cutting a real translation.
+    static func isStandaloneLabelForBench(_ line: String) -> Bool { isStandaloneLabel(line) }
+
+    static func readingTokenLimit(for text: String) -> Int {
+        max(48, min(768, text.count + 32))
+    }
+
     private func gatedTranslate(_ text: String, maxTokens: Int,
                                 priority: TranslationScheduler.Priority) async -> String? {
         guard await translationScheduler.acquire(priority: priority, timeout: 30) else {
@@ -3475,8 +3486,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         // Book / magazine pages may go to Gemma (engine setting).
         let prompt = ReadingPrompt.current().resolved(book: book)
         let started = Date()
-        let result = await PlamoTranslator.$readingPrompt.withValue(prompt) {
+        var result = await PlamoTranslator.$readingPrompt.withValue(prompt) {
             await translateReadingBlockUncached(text, priority: priority)
+        }
+        // Note 1035 C11: where Plamo gave nothing ("LT DUKE 556 ASSAULT
+        // RIFLE", "CIGARETTES (FULL)" in the benchmark) and Gemma is already
+        // loaded for books, the block is tried once more on Gemma. Gemma is
+        // not made the engine for menus and the phone: re-measured, it only
+        // just met the 1 s / 1.5 s marks and was not clearly better there.
+        if result.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, !Task.isCancelled,
+           prompt.engine == .plamo, ReadingPrompt.current().engine != .plamo,
+           case .ready = translator.gemma.status {
+            var gemmaPrompt = prompt
+            gemmaPrompt.engine = .gemma
+            result = await PlamoTranslator.$readingPrompt.withValue(gemmaPrompt) {
+                await translateReadingBlockUncached(text, priority: priority)
+            }
+            logger.record("reading_gemma_rescue", fields: ["ok": !result.isEmpty, "chars": text.count])
         }
         logger.record("reading_engine_timing", fields: [
             "engine": prompt.engine.rawValue, "ms": Int(Date().timeIntervalSince(started) * 1000),
@@ -3612,7 +3638,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
                 for word in trimmed.components(separatedBy: .whitespaces) where !word.isEmpty {
                     if let term = Self.readingTerms[word.lowercased()] {
                         words.append(term)
-                    } else if let value = await gatedTranslate(word, maxTokens: 128,
+                    } else if let value = await gatedTranslate(word, maxTokens: Self.readingTokenLimit(for: word),
                                                                priority: priority) {
                         // A word that came back as nothing but a curse
                         // ("SURDAS" -> 「クソッ」, note 2317) stays as
@@ -3657,7 +3683,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
                 return ""
             }
             let value = try? await translator.translate(rest.joined(separator: "\n"),
-                                                        maxTokens: 1024)
+                                                        maxTokens: Self.readingTokenLimit(for: rest.joined(separator: "\n")))
             translationScheduler.release()
             if let value {
                 translatedRest = value.components(separatedBy: .newlines)
@@ -3677,7 +3703,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             var complete = true
             for line in rest {
                 if Task.isCancelled { complete = false; break }
-                if let value = await gatedTranslate(line, maxTokens: 256,
+                if let value = await gatedTranslate(line, maxTokens: Self.readingTokenLimit(for: line),
                                                     priority: priority) {
                     perLine.append(value)
                 } else {
