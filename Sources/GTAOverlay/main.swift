@@ -330,12 +330,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
                 // the same message split differently on each check).
                 let lastIsHeading = last.text.components(separatedBy: "\n").count == 1
                     && (lookupReadingTerm(cleanReadingLine(last.text)) != nil || ReadingLayout.looksLikeName(last.text))
-                if !lastIsHeading, let end = lastLine.last, !".!?…:".contains(end), let firstChar, firstChar.isLowercase,
-                   // Lines of one bubble sit close (about a third of a line
-                   // apart); the next bubble is a line or more away.
-                   // 0.9 (addendum 6, recording 005810: a bubble's lines sat
-                   // 0.7-0.9 apart while the phone shook; bubbles are ~1.07).
-                   gap >= -lineHeight * 0.5, gap <= lineHeight * 0.9, overlapX > 0 {
+                // Lines of one bubble sit close (about a third of a line
+                // apart); the next bubble is a line or more away.
+                // 0.9 (addendum 6, recording 005810: a bubble's lines sat
+                // 0.7-0.9 apart while the phone shook; bubbles are ~1.07).
+                let gapOK = gap >= -lineHeight * 0.5 && gap <= lineHeight * 0.9 && overlapX > 0
+                let sentenceJoin = !lastIsHeading
+                    && (lastLine.last.map { !".!?…:".contains($0) } ?? false)
+                    && (firstChar?.isLowercase ?? false) && gapOK
+                // A proper noun split across lines never joins by the
+                // lowercase rule — its continuation is capitalised too
+                // (addendum 8: "Nuestra Señora de la" + "Ética Laxa" were
+                // translated as separate fragments, into nonsense). Both
+                // pieces must be name fragments, so a heading can never
+                // absorb the sentence under it this way.
+                let nameJoin = Self.isNameFragment(last.text) && Self.isNameFragment(block.text) && gapOK
+                if sentenceJoin || nameJoin {
                     merged[merged.count - 1] = ScreenOCR.Block(text: last.text + "\n" + block.text,
                                                                bounds: last.bounds.union(block.bounds))
                     continue
@@ -359,6 +369,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             result.append(block)
         }
         return result
+    }
+
+    /// A line that is only a piece of a proper noun: every word is
+    /// capitalised or a Spanish/English name connector (de, la, del,
+    /// of, the…), with no sentence punctuation (addendum 8).
+    static func isNameFragment(_ text: String) -> Bool {
+        let connectors: Set<String> = ["de", "la", "del", "el", "los", "las", "y", "of", "the", "di", "da"]
+        let lines = text.components(separatedBy: "\n").filter { !$0.trimmingCharacters(in: .whitespaces).isEmpty }
+        guard !lines.isEmpty else { return false }
+        return lines.allSatisfy { line in
+            let words = line.split(separator: " ").map(String.init)
+            guard (1...6).contains(words.count) else { return false }
+            return words.allSatisfy { word in
+                if connectors.contains(word.lowercased()) { return true }
+                guard let first = word.first, first.isUppercase else { return false }
+                return word.allSatisfy { $0.isLetter || $0 == "'" || $0 == "’" || $0 == "-" || $0 == "." }
+            }
+        }
     }
 
     /// Blocks worth reading on a non-book screen (note 2352 P1-7, P1-8):
@@ -1932,6 +1960,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         overlay.orderOut(nil); readingOverlay?.orderOut(nil); instructionOverlay?.orderOut(nil)
     }
     func windowDidDeminiaturize(_ notification: Notification) { alignOverlay() }
+    func windowDidChangeOcclusionState(_ notification: Notification) {
+        guard (notification.object as? NSWindow) == preview else { return }
+        logger.record("overlay_occlusion",
+                      fields: ["visible": preview?.occlusionState.contains(.visible) ?? false])
+        alignOverlay()
+    }
     func windowDidEnterFullScreen(_ notification: Notification) { alignOverlay() }
     func windowDidExitFullScreen(_ notification: Notification) { alignOverlay() }
 
@@ -3796,7 +3830,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         let action = tokens.joined(separator: " ")
         let letters = action.filter(\.isLetter)
         guard letters.count >= 3, letters == letters.uppercased() else { return nil }
-        guard !navigationLabels.contains(action.lowercased()) else { return nil }
+        // A real button glyph makes it a contextual prompt even when
+        // the word is also a menu navigation label (addendum 8: the
+        // phone's SELECT ✕ and EXIT ○ were rejected as navigation, so
+        // only REMINDERS earned a chip).
+        guard !navigationLabels.contains(action.lowercased()) || symbol else { return nil }
         // A known action verb, or any action next to a real button symbol,
         // or a word the dictionary knows as a prompt (TAUNT, LOOT, ...).
         let known = promptVerbs.contains(verb) || readingTerms[action.lowercased()] != nil
@@ -5473,6 +5511,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
     private func alignOverlay() {
         guard let preview, let overlay, !preview.isMiniaturized else { return }
+        // The overlays draw at the preview's geometry wherever it sits;
+        // when the preview is fully covered by other apps they used to
+        // keep drawing over those apps (addendum 8, the user's photo:
+        // phone plates floating over the control window and the chat
+        // app, while the phone in the game showed nothing). Suppress
+        // and hide them while the preview is not visible at all; the
+        // occlusion delegate re-aligns when it becomes visible again,
+        // and the regular show cycles draw the current content then.
+        let previewVisible = preview.occlusionState.contains(.visible)
+        OverlaySuppression.suppressed = !previewVisible
+        guard previewVisible else {
+            overlay.orderOut(nil)
+            readingOverlay?.orderOut(nil)
+            instructionOverlay?.orderOut(nil)
+            return
+        }
         let contentRect = preview.contentRect(forFrameRect: preview.frame)
         if let readingPanel, readingPanel.isVisible {
             readingPanel.align(to: contentRect)

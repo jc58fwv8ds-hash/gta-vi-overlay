@@ -337,5 +337,10 @@
     "user": "Yeah. Chicks are all about it, man.",
     "assistant": "ああ。女の子はみんな夢中なんだよ。",
     "note": "Addendum 7（録画3本の誤訳。実際の字幕行そのまま）: be all about＝夢中"
+  },
+  {
+    "user": "Dropped off scuba to yuh boat man. Happy hunting!",
+    "assistant": "スキューバ一式、船に置いてきたぜ。いい狩りをな！",
+    "note": "Addendum 8（今朝の実地）: drop off＝届ける・置いてくる（「降ろす」は誤り）"
   }
 ]

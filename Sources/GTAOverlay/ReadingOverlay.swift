@@ -58,6 +58,7 @@ final class ReadingOverlayWindow: NSPanel {
 
     /// Translations over the phone screen; replaces any chips.
     func showPlates(_ plates: [PhonePlates.Plate], videoSize: CGSize) {
+        guard !OverlaySuppression.suppressed else { return }
         labelsView.items = []
         labelsView.plates = plates
         labelsView.plateOffset = .zero
@@ -75,6 +76,7 @@ final class ReadingOverlayWindow: NSPanel {
 
     func show(blocks: [(source: String, translation: String, bounds: CGRect)],
               videoSize: CGSize, obstacles: [CGRect]? = nil) {
+        guard !OverlaySuppression.suppressed else { return }
         labelsView.plates = []
         Self.setPlates([])
         labelsView.items = blocks.compactMap { block in

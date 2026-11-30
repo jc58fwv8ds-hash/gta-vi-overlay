@@ -1,6 +1,17 @@
 import AppKit
 import AVFoundation
 
+/// Set by the app delegate from the preview window's occlusion state
+/// (addendum 8): while the preview is fully covered by other apps, the
+/// overlays must not draw over them — the phone plates were found
+/// floating over the control window and the chat app while the phone
+/// itself showed nothing. The delegate re-aligns (and unsuppresses)
+/// when the preview becomes visible again; the next show cycle then
+/// draws as usual.
+enum OverlaySuppression {
+    static var suppressed = false
+}
+
 final class OverlayWindow: NSPanel {
     private let translationView = TranslationView()
 
@@ -21,6 +32,7 @@ final class OverlayWindow: NSPanel {
 
     func show(_ translation: String, above subtitleTop: CGFloat = 0.16,
               videoSize: CGSize = CGSize(width: 16, height: 9)) {
+        guard !OverlaySuppression.suppressed else { return }
         translationView.translation = translation
         translationView.subtitleTop = subtitleTop
         translationView.videoSize = videoSize

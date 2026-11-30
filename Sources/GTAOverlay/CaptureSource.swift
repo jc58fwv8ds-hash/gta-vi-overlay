@@ -38,7 +38,7 @@ final class CaptureSource: NSObject, InputSource, AVCaptureVideoDataOutputSample
     var onEnd: (() -> Void)?
     var onDiagnostic: ((String, [String: Any]) -> Void)?
 
-    private let device: AVCaptureDevice
+    private var device: AVCaptureDevice
     private let session = AVCaptureSession()
     private let output = AVCaptureVideoDataOutput()
     private let audioOutput = AVCaptureAudioDataOutput()
@@ -140,10 +140,16 @@ final class CaptureSource: NSObject, InputSource, AVCaptureVideoDataOutputSample
         ocrSwapLock.lock()
         lastOCRCompletionStorage = Date()
         ocrRecoveriesWithoutCompletion = 0
+        poolResetsWithoutCompletion = 0
         ocrSwapLock.unlock()
     }
     /// Recoveries since the last completed OCR dispatch.
     private var ocrRecoveriesWithoutCompletion = 0
+    /// Pool resets since the last completed OCR dispatch (addendum 8).
+    private var poolResetsWithoutCompletion = 0
+    /// A device disconnect was seen and the session input has not been
+    /// rebuilt from a fresh device yet (addendum 8). Guarded by stateLock.
+    private var deviceWasDisconnected = false
     /// True after one recovery with no completion since
     /// (5W-0; it was two before 2026-11-28 (Sat) 20:4x, and the
     /// second swap never once helped). Original rationale:
@@ -185,6 +191,8 @@ final class CaptureSource: NSObject, InputSource, AVCaptureVideoDataOutputSample
     /// 2156), created on first use. Guarded by ocrSwapLock.
     private var subtitleWorker: OCRWorkerPool?
     private var workerUnavailableLogged = false
+    private var workerUnavailableLastText = ""
+    private var workerUnavailableLastAt: CFAbsoluteTime = 0
 
     /// The worker pool to use for this frame, or nil for the
     /// in-process engine (only when `ocrWorker` is explicitly off).
@@ -233,6 +241,22 @@ final class CaptureSource: NSObject, InputSource, AVCaptureVideoDataOutputSample
         ocrSwapLock.unlock()
         frameQueue.async { [weak self] in self?.processing = false }
         onDiagnostic?("subtitle_ocr_recovered", ["generation": generation])
+    }
+    /// Replaces the subtitle worker pool wholesale (addendum 8): the
+    /// old pool's processes are terminated and a fresh pool starts
+    /// warming. The completion clock is stamped once so the new pool
+    /// gets its warm-up time before the stall check judges it again.
+    func resetSubtitleWorkerPool() {
+        ocrSwapLock.lock()
+        let old = subtitleWorker
+        subtitleWorker = nil
+        poolResetsWithoutCompletion += 1
+        let resets = poolResetsWithoutCompletion
+        lastOCRCompletionStorage = Date()
+        ocrSwapLock.unlock()
+        old?.terminate()
+        onDiagnostic?("ocr_worker_pool_reset", ["resets": resets])
+        _ = subtitleWorkerIfEnabled()
     }
     private var lastSampleAt = 0.0
     // Idle thinning state (note 2158). The band signature and log
@@ -478,6 +502,7 @@ final class CaptureSource: NSObject, InputSource, AVCaptureVideoDataOutputSample
     /// surfaced, not just logged — a dead session that looks
     /// alive is worse than a stopped one (second review P1-11).
     private func restartSessionLocked(reason: String?) {
+        rebuildInputIfDeviceReturnedLocked()
         guard claimRestartBudget() else {
             // Note 2151: exhaustion no longer stops the input or
             // the app. Restarts continue with a backoff (10, 20,
@@ -515,6 +540,50 @@ final class CaptureSource: NSObject, InputSource, AVCaptureVideoDataOutputSample
                                      "attempt": runtimeRestartAttempts]
         if let reason { fields["reason"] = reason }
         onDiagnostic?("capture_restart", fields)
+    }
+
+    /// After a disconnect, the session's input points at a device
+    /// instance that will never flow again; stop/start alone looped
+    /// against it (addendum 8, session D968ECA0: health_stalled every
+    /// two seconds until the log ends). When the board is back in
+    /// discovery, swap every input for the fresh device before the
+    /// restart. Runs on sessionQueue (called from restartSessionLocked).
+    private func rebuildInputIfDeviceReturnedLocked() {
+        stateLock.lock()
+        let wasDisconnected = deviceWasDisconnected
+        stateLock.unlock()
+        guard wasDisconnected else { return }
+        let devices = AVCaptureDevice.DiscoverySession(
+            deviceTypes: [.external], mediaType: .video, position: .unspecified
+        ).devices.filter(\.isConnected)
+        guard let fresh = devices.first(where: { $0.uniqueID == device.uniqueID })
+                ?? devices.first(where: { $0.localizedName == deviceName }) else { return }
+        session.beginConfiguration()
+        for input in session.inputs { session.removeInput(input) }
+        do {
+            let input = try AVCaptureDeviceInput(device: fresh)
+            guard session.canAddInput(input) else {
+                session.commitConfiguration()
+                onDiagnostic?("capture_input_rebuild_failed", ["reason": "cannot_add_input"])
+                return
+            }
+            session.addInput(input)
+        } catch {
+            session.commitConfiguration()
+            onDiagnostic?("capture_input_rebuild_failed", ["reason": "\(error)"])
+            return
+        }
+        session.commitConfiguration()
+        device = fresh
+        _ = selectBestFormat()
+        audioConfigured = false
+        if AVCaptureDevice.authorizationStatus(for: .audio) == .authorized {
+            configureAudioLocked()
+        }
+        stateLock.lock()
+        deviceWasDisconnected = false
+        stateLock.unlock()
+        onDiagnostic?("capture_input_rebuilt", ["device": fresh.localizedName])
     }
 
     /// Independent video health check (fourth review 3R.2),
@@ -563,13 +632,26 @@ final class CaptureSource: NSObject, InputSource, AVCaptureVideoDataOutputSample
         guard !stopped, everFlowed(), framesFlowing() else { return }
         let stalled = Date().timeIntervalSince(lastSubtitleOCRCompletionAt)
         guard stalled > Self.subtitleStallSeconds else { return }
+        ocrSwapLock.lock()
+        let swaps = ocrRecoveriesWithoutCompletion
+        let hasPool = subtitleWorker != nil
+        let resets = poolResetsWithoutCompletion
+        ocrSwapLock.unlock()
+        // With the workers on, swapping the in-process queue/engine
+        // cannot help — the pool is what is stuck (addendum 8: a
+        // worker failure used to be stamped as a completion, so this
+        // check never fired at all; session D968ECA0 lost subtitles
+        // for a whole session). Replace the pool instead.
+        if hasPool {
+            guard resets < 3 else { return }
+            onDiagnostic?("subtitle_ocr_stalled", ["stalled_seconds": stalled])
+            resetSubtitleWorkerPool()
+            return
+        }
         // At most two swaps per stall streak: each one leaves a
         // wedged thread behind, and while a recording holds off
         // the relaunch the check would otherwise swap every few
         // seconds until the recording ends.
-        ocrSwapLock.lock()
-        let swaps = ocrRecoveriesWithoutCompletion
-        ocrSwapLock.unlock()
         guard swaps < 2 else { return }
         onDiagnostic?("subtitle_ocr_stalled", ["stalled_seconds": stalled])
         recoverSubtitleOCR()
@@ -1141,9 +1223,9 @@ final class CaptureSource: NSObject, InputSource, AVCaptureVideoDataOutputSample
             // A frame the workers could not read (switch in progress,
             // both failed) is NOT delivered as a blank: a blank would
             // let the subtitle clear, which reads as "translation
-            // abandoned" (note 2157). The completion is still stamped
-            // — the app answered — so no stall logic fires.
+            // abandoned" (note 2157).
             var skipDelivery = false
+            var workerFailed = false
             let rawResult = Result { () -> OCRResult in
                 let ci = CIImage(cvPixelBuffer: pixelBuffer)
                 guard let frame = self.context.createCGImage(ci, from: ci.extent) else {
@@ -1195,20 +1277,34 @@ final class CaptureSource: NSObject, InputSource, AVCaptureVideoDataOutputSample
                         }
                         // "busy" or a Vision error inside the worker.
                         skipDelivery = true
+                        workerFailed = true
                         return blank
                     } catch {
                         // No idle worker, or both failed. No in-process
                         // fallback (note 2151); the pool relaunches and
                         // warms its workers in the background.
+                        // Log the first failure, a changed reason, and
+                        // a reminder every 30 s (addendum 8: first-only
+                        // logging hid six minutes of failures behind a
+                        // single line).
+                        let reasonText = "\(error)"
                         self.ocrSwapLock.lock()
-                        let first = !self.workerUnavailableLogged
-                        self.workerUnavailableLogged = true
+                        let now = CFAbsoluteTimeGetCurrent()
+                        let shouldLog = !self.workerUnavailableLogged
+                            || self.workerUnavailableLastText != reasonText
+                            || now - self.workerUnavailableLastAt > 30
+                        if shouldLog {
+                            self.workerUnavailableLogged = true
+                            self.workerUnavailableLastText = reasonText
+                            self.workerUnavailableLastAt = now
+                        }
                         self.ocrSwapLock.unlock()
-                        if first {
+                        if shouldLog {
                             self.onDiagnostic?("ocr_worker_unavailable",
-                                               ["kind": worker.kind, "reason": "\(error)"])
+                                               ["kind": worker.kind, "reason": reasonText])
                         }
                         skipDelivery = true
+                        workerFailed = true
                         return blank
                     }
                 }
@@ -1246,8 +1342,11 @@ final class CaptureSource: NSObject, InputSource, AVCaptureVideoDataOutputSample
             }
             // A gate-busy frame is a skip, not a completion:
             // stamping it would make the stall detector
-            // blind to a wedged screen perform.
-            if !gateBusy { self.stampOCRCompletion() }
+            // blind to a wedged screen perform. A worker failure
+            // is not a completion either (addendum 8): stamping
+            // those hid a dead subtitle pool behind a healthy
+            // completion clock for a whole session (D968ECA0).
+            if !gateBusy, !workerFailed { self.stampOCRCompletion() }
             let result = rawResult.map { value -> OCRResult in
                 var value = value
                 value.textiness = frameTextiness
@@ -1333,6 +1432,9 @@ final class CaptureSource: NSObject, InputSource, AVCaptureVideoDataOutputSample
                   (note.object as? AVCaptureDevice)?.uniqueID == self.device.uniqueID
             else { return }
             self.onDiagnostic?("capture_device_disconnected", [:])
+            self.stateLock.lock()
+            self.deviceWasDisconnected = true
+            self.stateLock.unlock()
             if self.recorder.hasUnfinishedRecording {
                 self.stopRecorderInternally(reason: "Capture device disconnected.")
             }

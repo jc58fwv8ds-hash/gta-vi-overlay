@@ -735,6 +735,7 @@ final class OCRWorkerPool {
     var onEvent: ((String, [String: Any]) -> Void)?
     private let clients: [OCRWorkerClient]
     private var busy: [Bool]
+    private var terminated = false
     private var preferred = 0
     private let lock = NSLock()
     private let background = DispatchQueue(label: "GTAOverlay.ocrpool", attributes: .concurrent)
@@ -761,21 +762,38 @@ final class OCRWorkerPool {
 
     deinit { terminate() }
 
-    func terminate() { clients.forEach { $0.terminate() } }
+    func terminate() {
+        lock.lock(); terminated = true; lock.unlock()
+        clients.forEach { $0.terminate() }
+    }
 
     var pids: [Int32?] { clients.map(\.pid) }
 
     /// Launch (if needed) and load Vision's model with a tiny frame, so
     /// a takeover never pays the cold first recognition.
     private func warm(_ index: Int) {
+        lock.lock(); let dead = terminated; lock.unlock()
+        guard !dead else { return }
         let context = CGContext(data: nil, width: 64, height: 64, bitsPerComponent: 8,
                                 bytesPerRow: 256, space: CGColorSpaceCreateDeviceRGB(),
                                 bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue)
         if let image = context?.makeImage() {
             // Generous: a cold model load must not be mistaken for a wedge.
-            _ = try? clients[index].send(op: .recognize, image: image, timeout: 60)
+            if (try? clients[index].send(op: .recognize, image: image, timeout: 60)) != nil {
+                lock.lock(); busy[index] = false; lock.unlock()
+                return
+            }
         }
-        lock.lock(); busy[index] = false; lock.unlock()
+        // Warm-up failed (addendum 8, session D968ECA0): the slot used to
+        // be marked idle anyway, so frames claimed a dead worker and
+        // failed, and the failure was stamped as a completion — the
+        // subtitle stall detector never fired and subtitles stayed dead
+        // for a whole session. Keep the slot busy, say so, and keep
+        // warming in the background until a worker actually answers.
+        onEvent?("ocr_worker_warm_failed", ["kind": kind, "slot": index])
+        background.asyncAfter(deadline: .now() + 5) { [weak self] in
+            self?.warm(index)
+        }
     }
 
     private func claim(preferring first: Int?) -> Int? {

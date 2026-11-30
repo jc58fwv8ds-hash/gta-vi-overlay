@@ -1,0 +1,5 @@
+--- neigh.log ---
+tail: /Users/yuta/m5bench/isa/agxdis/neigh/neigh.log: No such file or directory
+--- neigh.log ---
+2026-11-30T08:09:40 seed 2000000 (+3344 op) expand 295616 (+1482 op) total_op 4826 frontier 1482 next_prefix 2000000 pass 0 144s
+2026-11-30T08:09:40 seed 2000000 (+3344 op) expand 295616 (+1482 op) total_op 4826 frontier 1482 next_prefix 2000000 pass 0 144s
