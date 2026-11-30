@@ -181,6 +181,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private var lastSubtitleForContext: (source: String, translation: String, at: Date)?
     /// The text of the last auto scan, for the stability gate (note 2352 P0-5).
     private var autoReadStableTexts: Set<String> = []
+    /// The phone (addendum 6).
+    private var phoneSeenAt: Date = .distantPast
+    /// Each message's translation, kept so a re-check never changes it.
+    private var phoneMemory: [String: String] = [:]
+    private var phoneShownKeys: [String] = []
+    /// When a button prompt was last seen (addendum 5).
+    private var promptSeenAt: Date = .distantPast
+    private var instructionTick = 0
     /// How long the subtitle on screen stays at least (note 1035 B6).
     private var minimumHold: TimeInterval = 0.7
     static let subtitleCache = SubtitleTranslationCache()
@@ -317,7 +325,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
                 let gap = last.bounds.minY - block.bounds.maxY
                 let lineHeight = last.bounds.height / CGFloat(max(1, last.text.components(separatedBy: "\n").count))
                 let overlapX = min(last.bounds.maxX, block.bounds.maxX) - max(last.bounds.minX, block.bounds.minX)
-                if let end = lastLine.last, !".!?…:".contains(end), let firstChar, firstChar.isLowercase,
+                // A heading ("New message", "Messages encrypted", the contact's
+                // name) never takes the message under it (addendum 6: it made
+                // the same message split differently on each check).
+                let lastIsHeading = last.text.components(separatedBy: "\n").count == 1
+                    && (lookupReadingTerm(cleanReadingLine(last.text)) != nil || ReadingLayout.looksLikeName(last.text))
+                if !lastIsHeading, let end = lastLine.last, !".!?…:".contains(end), let firstChar, firstChar.isLowercase,
                    // Lines of one bubble sit close (about a third of a line
                    // apart); the next bubble is a line or more away.
                    gap >= -lineHeight * 0.5, gap <= lineHeight * 0.7, overlapX > 0 {
@@ -328,7 +341,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             }
             merged.append(block)
         }
-        return merged
+        // A short lowercase fragment left alone ("my car.") belongs to the
+        // message above when that one has not finished its sentence, even a
+        // little further down (addendum 6: it was translated on its own).
+        var result: [ScreenOCR.Block] = []
+        for block in merged {
+            let words = block.text.split(whereSeparator: { $0 == " " || $0 == "\n" }).count
+            if let last = result.last, words <= 3, block.text.first?.isLowercase == true,
+               let end = last.text.trimmingCharacters(in: .whitespaces).last, !".!?…:".contains(end),
+               last.bounds.minY - block.bounds.maxY <= last.bounds.height {
+                result[result.count - 1] = ScreenOCR.Block(text: last.text + "\n" + block.text,
+                                                           bounds: last.bounds.union(block.bounds))
+                continue
+            }
+            result.append(block)
+        }
+        return result
     }
 
     /// Blocks worth reading on a non-book screen (note 2352 P1-7, P1-8):
@@ -363,7 +391,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         // A footer of controls with a screen title mixed in ("PHOTO STUDIO •
         // SELECT X BACK", addendum 2 item 4): not read. Checked on the raw
         // line, before cleaning reshapes it.
-        if isMostlyControlRow(raw) { return true }
+        if isMostlyControlRow(raw) || isCounterLine(raw) { return true }
         let line = cleanReadingLine(raw).trimmingCharacters(in: .whitespaces)
         if line.isEmpty { return true }
         if lookupReadingTerm(line) != nil { return false }
@@ -387,6 +415,28 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         let bad = lowercase.filter(misspelled).count
         if bad >= 2, Double(bad) / Double(max(1, words.count)) >= 0.3 { return true }
         return false
+    }
+
+    /// A rep counter or tally (addendum 5): "REPS 1/3", "REPS", "+1 rep ++".
+    /// Never translated or shown.
+    static func isCounterLine(_ line: String) -> Bool {
+        let t = line.trimmingCharacters(in: .whitespaces).lowercased()
+        if t.range(of: #"^reps?(\s+\d+\s*/\s*\d+)?\s*[^a-z0-9]*$"#, options: .regularExpression) != nil { return true }
+        if t.range(of: #"^\+\s*\d+\s*reps?\b"#, options: .regularExpression) != nil { return true }
+        return t.range(of: #"^\d+\s*/\s*\d+$"#, options: .regularExpression) != nil
+    }
+
+    /// A gameplay screen (addendum 5): a button prompt, a counter or the
+    /// minimap's distance on screen. Covering is for screens where the game
+    /// stands still (pause menu, settings, map); here prompts go to the
+    /// prompt chips and the rest gets chips beside its text.
+    static func isGameplayScreen(_ blocks: [ScreenOCR.Block]) -> Bool {
+        let lines = blocks.flatMap { $0.text.components(separatedBy: "\n") }
+        return lines.contains { line in
+            buttonPromptAction(line, standalone: false) != nil || isCounterLine(line)
+                || line.trimmingCharacters(in: .whitespaces)
+                    .range(of: #"^\d+([.,]\d+)?\s?(km|mi)$"#, options: [.regularExpression, .caseInsensitive]) != nil
+        }
     }
 
     /// A row whose parts are mostly controls (addendum 2 item 4): split at
@@ -1245,8 +1295,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             [weak self] _ in self?.maybeAutoRead()
         }
         instructionTimer?.invalidate()
-        instructionTimer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) {
-            [weak self] _ in self?.scanForInstruction()
+        // 0.5 s while prompts are on screen, 1 s otherwise (addendum 5).
+        instructionTimer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in
+            guard let self else { return }
+            self.instructionTick += 1
+            if self.instructionTick % 2 == 0 || Date().timeIntervalSince(self.promptSeenAt) < 5 {
+                self.scanForInstruction()
+            }
         }
         healthTimer?.invalidate()
         healthTimer = Timer.scheduledTimer(withTimeInterval: 2.0, repeats: true) {
@@ -2537,6 +2592,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
                         self.readingStatus?.stringValue = "\(results.count)件のテキストを訳しました"
                         self.logger.record("reading_displayed", fields: ["blocks": results.count])
                         self.presentReading(results, phoneRect: manualScreen.phoneRect, ocrFrame: frame,
+                                            gameplay: !manualScreen.phone && Self.isGameplayScreen(blocks),
                                             videoSize: CGSize(width: CGFloat(frame.width),
                                                                        height: CGFloat(frame.height)))
                         self.readingOverlayShown = true
@@ -2589,6 +2645,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         // Note 0232: the automatic read follows the overlay switch and
         // "字幕を表示"; with either off it does not even scan.
         guard overlaysActive else { return }
+        // Addendum 5: while gameplay prompts are on screen, the prompt scan
+        // has the screen OCR to itself (LIFT / LOWER switch in about a second).
+        if Date().timeIntervalSince(promptSeenAt) < 3 { return }
         // Watchdog: a translation task that never finishes would wedge
         // autoReadBusy forever and freeze whatever chips are on screen.
         if autoReadBusy, let since = autoReadBusySince,
@@ -2615,7 +2674,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
               // ("display is slow", user report 2026-11-28
               // (Sat) 16:46). Scans are Vision-gated now, so
               // the extra attempts cannot pile up performs.
-              Date().timeIntervalSince(lastAutoReadAttemptAt) > 2.5,
+              // 1 s while the phone is up (addendum 6: fast path), else 2.5 s.
+              Date().timeIntervalSince(lastAutoReadAttemptAt) > (Date().timeIntervalSince(phoneSeenAt) < 5 ? 1.0 : 2.5),
               !screenScanIdleSkip(path: "auto_read"),
               let frame = source.latestFrame else { return }
         autoReadBusy = true
@@ -2666,6 +2726,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
                 self.noteScreenScanForMenu(blocks)
                 self.logger.record("reading_auto_check",
                                    fields: ["blocks": blocks.count, "chars": totalChars])
+                // The phone (addendum 6): reconciled on every check, no
+                // stability wait, no same-screen tests by block count.
+                if screen.phone, let phoneRect = screen.phoneRect {
+                    self.phoneSeenAt = Date()
+                    self.reconcilePhone(Self.readableBlocks(blocks, phone: true), phone: phoneRect, frame: frame)
+                    return
+                }
                 // Same screen by its words (note 2259): the fingerprint
                 // includes block positions, and a pause menu whose
                 // selection or numbers shift slightly read as a new
@@ -2840,6 +2907,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
                             } else {
                                 self.bookReader?.orderOut(nil)
                                 self.presentReading(results, phoneRect: screen.phoneRect, ocrFrame: frame,
+                                                    gameplay: !screen.phone && Self.isGameplayScreen(blocks),
                                                     videoSize: CGSize(width: CGFloat(frame.width),
                                                                                height: CGFloat(frame.height)))
                                 self.readingPanelAutoShown = true
@@ -3019,6 +3087,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             // A map label riding in a prompt block ("Pawn a Collectible
             // Card" / "Leonida Straits", note 2231) is dropped from the
             // candidate when the block also holds a sentence line.
+            let promptsSeen = !promptBlocks.isEmpty
             let candidates = (topBlocks + bottomBlocks + promptBlocks.prefix(4)).map { block -> (text: String, bounds: CGRect) in
                 let lines = block.text.components(separatedBy: "\n")
                 let sentences = lines.filter { !Self.isStandaloneLabel($0) }
@@ -3048,6 +3117,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
                 self.instructionBusySince = nil
                 self.revalidateReadingChips(screenFingerprint: screenFingerprint)
                 self.instructionObstacles = blocks.map(\.bounds)
+                if promptsSeen { self.promptSeenAt = Date() }
                 self.handleInstructionCandidate(blocks: candidates,
                                                 videoSize: videoSize)
             }
@@ -3104,7 +3174,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         // before they earn a translation.
         let substantial = text.components(separatedBy: .whitespacesAndNewlines)
             .filter { !$0.isEmpty }.count >= 8
-        guard substantial || Self.promptMatches(text, instructionCandidateText) else {
+        // Addendum 5: prompts the dictionary knows ("LIFT", "LOWER") are shown
+        // at first sight — no second scan, no model call.
+        let allKnown = candidates.allSatisfy { candidate in
+            candidate.text.components(separatedBy: "\n").allSatisfy { line in
+                Self.lookupReadingTerm(Self.buttonPromptAction(line, standalone: false) ?? Self.promptCore(line)) != nil
+            }
+        }
+        guard substantial || allKnown || Self.promptMatches(text, instructionCandidateText) else {
             instructionCandidateText = text
             logger.record("instruction_detected", fields: ["text": text])
             return
@@ -3339,6 +3416,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             readingMismatchCount = 0
             return
         }
+        // Plates are tracked against the picture (PlateTracker): they move
+        // with the phone and go when it goes. The old fingerprint test cleared
+        // the phone every seven seconds as its text shifted (addendum 6).
+        if plateTrackRef != nil { readingMismatchCount = 0; return }
         lastReadingValidationAt = Date()
         let shown = !readingShownFingerprint.isEmpty
             ? readingShownFingerprint : autoReadShownFingerprint
@@ -3643,7 +3724,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         // Addendum 4: interaction prompts beside TALK.
         "taunt", "greet", "insult", "flirt", "threaten", "compliment", "apologize", "ask", "tell", "hug",
         "kiss", "wave", "follow", "wait", "help", "ignore", "intimidate", "show", "drive", "ride", "park",
-        "honk", "crouch", "cover", "pet", "feed", "fill", "plant", "detonate", "throw", "inspect", "dive"]
+        "honk", "crouch", "cover", "pet", "feed", "fill", "plant", "detonate", "throw", "inspect", "dive",
+        // Addendum 5: the workout prompts.
+        "lower", "release", "lift", "raise", "press", "squat", "rep"]
     static let navigationLabels: Set<String> = [
         "scroll", "send", "back", "exit", "select", "zoom", "navigate", "confirm", "cancel", "next", "previous",
         "prev", "next page", "previous page", "hide text", "show text", "put back", "set destination", "menu",
@@ -3654,10 +3737,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         var tokens = line.trimmingCharacters(in: .whitespaces).split(separator: " ").map(String.init)
         var glyph = false
         var symbol = false
-        while let first = tokens.first, promptGlyphs.contains(first.lowercased()) {
+        // A token with no letters is a glyph as read too ("LOWER 12) 12)"
+        // is LOWER with L2, addendum 5).
+        let isGlyph: (String) -> Bool = { promptGlyphs.contains($0.lowercased()) || !$0.contains(where: \.isLetter) }
+        while let first = tokens.first, isGlyph(first) {
             symbol = symbol || symbolGlyphs.contains(first); tokens.removeFirst(); glyph = true
         }
-        while let last = tokens.last, promptGlyphs.contains(last.lowercased()) {
+        while let last = tokens.last, isGlyph(last) {
             symbol = symbol || symbolGlyphs.contains(last); tokens.removeLast(); glyph = true
         }
         guard (1...4).contains(tokens.count), let verb = tokens.first?.lowercased() else { return nil }
@@ -4028,8 +4114,69 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         }
     }
 
+    /// Brings the phone display up to date with what is on the phone now
+    /// (addendum 6): remembered translations are reused unchanged, only new
+    /// messages are translated, and then all plates are laid out on the
+    /// current positions and replace the display in one go (no clearing,
+    /// no plate trickling in later). Every message ends as a plate or in
+    /// the panel; one that cannot is logged with the reason.
+    private func reconcilePhone(_ messages: [ScreenOCR.Block], phone: CGRect, frame: CGImage) {
+        let keys = messages.map { ReadingTranslationCache.key($0.text) }
+        if keys == phoneShownKeys, plateTrackRef != nil {
+            autoReadBusy = false; autoReadBusySince = nil
+            return
+        }
+        let missing = messages.filter { phoneMemory[ReadingTranslationCache.key($0.text)] == nil }
+        let generation = inputGeneration
+        let autoGeneration = autoReadGeneration
+        autoReadBusySince = Date()
+        autoReadTask = Task { [weak self] in
+            guard let self else { return }
+            var fresh: [String: String] = [:]
+            for block in missing {
+                if Task.isCancelled { return }
+                var value = await self.translateReadingBlock(block.text, priority: .autoReading)
+                if value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    value = await self.translateReadingBlock(block.text, priority: .autoReading, retryFailed: true)
+                }
+                fresh[ReadingTranslationCache.key(block.text)] = value
+            }
+            DispatchQueue.main.async {
+                guard self.inputGeneration == generation, self.autoReadGeneration == autoGeneration else { return }
+                self.autoReadBusy = false
+                self.autoReadBusySince = nil
+                for (key, value) in fresh where !value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    self.phoneMemory[key] = value
+                }
+                if self.phoneMemory.count > 400 { self.phoneMemory = [:] }
+                self.showPhone(messages, phone: phone, frame: frame)
+            }
+        }
+    }
+
+    private func showPhone(_ messages: [ScreenOCR.Block], phone: CGRect, frame: CGImage) {
+        var results: [(source: String, translation: String, bounds: CGRect)] = []
+        for block in messages {
+            let key = ReadingTranslationCache.key(block.text)
+            if let value = phoneMemory[key] {
+                results.append((source: block.text, translation: value, bounds: block.bounds))
+            } else {
+                logger.record("phone_message_dropped", fields: ["reason": "no_translation", "source": block.text])
+            }
+        }
+        presentReading(results, phoneRect: phone, ocrFrame: frame,
+                       videoSize: CGSize(width: frame.width, height: frame.height))
+        phoneShownKeys = messages.map { ReadingTranslationCache.key($0.text) }
+        readingOverlayShown = true
+        autoReadOverlayShown = true
+        readingPanelAutoShown = readingPanel?.isVisible ?? false
+        autoReadShownTexts = Set(messages.map { $0.text.lowercased() })
+        logger.record("reading_overlay_displayed", fields: ["blocks": results.count, "manual": false, "phone": true])
+    }
+
     private func clearPlates(reason: String, mad: Double) {
         stopPlateTracking()
+        phoneShownKeys = []
         readingOverlay?.orderOut(nil)
         if readingPanelAutoShown { readingPanel?.orderOut(nil); readingPanelAutoShown = false }
         readingOverlayShown = false
@@ -4040,7 +4187,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
 
     private func presentReading(_ results: [(source: String, translation: String, bounds: CGRect)],
-                                phoneRect: CGRect? = nil, ocrFrame: CGImage? = nil, videoSize: CGSize) {
+                                phoneRect: CGRect? = nil, ocrFrame: CGImage? = nil, gameplay: Bool = false,
+                                videoSize: CGSize) {
         // The phone (addendum 2026-12-01): plates on the phone's screen, the
         // rest in the side panel, never chips and never both.
         if let phone = phoneRect {
@@ -4048,7 +4196,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             let heading = useful.filter { block in
                 !block.source.contains("\n") && ReadingLayout.looksLikeName(block.source)
             }.max { $0.bounds.maxY < $1.bounds.maxY }
-            let contact = heading.flatMap { $0.bounds.maxY >= phone.maxY - phone.height * 0.25 ? $0.translation : nil }
+            let contact = heading.flatMap { $0.bounds.maxY >= phone.maxY - phone.height * 0.35 ? $0.translation : nil }
             let messages = useful.filter { block in
                 !(block.source == heading?.source && block.bounds == heading?.bounds)
                     && !(!block.source.contains("\n") && ReadingLayout.looksLikeName(block.source))
@@ -4063,6 +4211,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             // the bubble's rectangle, same left edge and width). Stacking a
             // plate "below" put it over the next card; a message that cannot
             // be anchored goes to the panel rather than to a wrong place.
+            // Addendum 6: nothing goes silently — what the filters took out is logged.
+            for block in results where !useful.contains(where: { $0.source == block.source && $0.bounds == block.bounds }) {
+                logger.record("phone_message_dropped", fields: ["reason": "filtered", "source": block.source])
+            }
             let laid = CoverPlates.layout(inputs.map {
                 CoverPlates.Input(source: $0.source, text: $0.text, bounds: $0.bounds)
             })
@@ -4086,6 +4238,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             logger.record("reading_layout", fields: ["kind": "phone_plates", "plates": laid.plates.count,
                                                      "overflow": overflow.count, "blocks": results.count,
                                                      "contact": contact ?? ""])
+            return
+        }
+        // Gameplay (addendum 5): never cover — a cover hid the buttons to
+        // press. Prompt and counter lines are the prompt chips' job; any
+        // other text gets a chip beside it (which never covers text).
+        if gameplay {
+            readingPanel?.orderOut(nil)
+            stopPlateTracking()
+            let rest = results.filter { result in
+                !result.source.components(separatedBy: "\n").allSatisfy {
+                    Self.buttonPromptAction($0, standalone: false) != nil || Self.isCounterLine($0)
+                        || Self.promptCore($0).isEmpty
+                }
+            }
+            readingOverlay?.show(blocks: Self.chipBlocks(rest, logger: logger), videoSize: videoSize)
+            logger.record("reading_layout", fields: ["kind": "gameplay_chips", "blocks": results.count,
+                                                     "chips": rest.count])
             return
         }
         // Menus, settings, maps and every other UI screen (addendum 2,
@@ -4395,9 +4564,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
            last.allSatisfy({ $0.isLetter }), !["a", "i", "A", "I"].contains(last) {
             tokens.removeLast()
         }
-        // A price with a scrap after it ("$1,153 b") keeps the price.
+        // A price with a scrap after it ("$1,153 b") keeps the price. A unit
+        // is not a scrap ("1.41 km" lost its km, addendum 5).
         if tokens.count >= 2, let last = tokens.last, (1...2).contains(last.count),
            last.allSatisfy({ $0.isLetter }),
+           !["km", "mi", "m", "ft", "kg", "lb", "kb", "mb", "gb"].contains(last.lowercased()),
            tokens.dropLast().allSatisfy(isPriceToken) {
             tokens.removeLast()
         }
@@ -4459,6 +4630,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         }
         if (2...4).contains(tokens.count), let last = tokens.last,
            (1...2).contains(last.count), last.allSatisfy({ $0.isLetter }),
+           // A unit is not a scrap ("1.41 km", addendum 5).
+           !["km", "mi", "m", "ft", "kg", "lb"].contains(last.lowercased()),
            tokens.contains(where: { token in
                token.contains(where: { $0.isNumber })
                    && token.allSatisfy { $0.isNumber || "$,.€£%".contains($0) }

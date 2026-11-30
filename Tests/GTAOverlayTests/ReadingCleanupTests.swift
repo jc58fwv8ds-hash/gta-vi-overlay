@@ -511,4 +511,49 @@ final class ReadingCleanupTests: XCTestCase {
         XCTAssertEqual(AppDelegate.lookupTermForTest("PUT DOWN"), "置く")
         XCTAssertEqual(AppDelegate.lookupTermForTest("CLOSE"), "閉じる")
     }
+
+    /// Addendum 5 (01:00): training HUD, counters, units, workout prompts.
+    func testAddendum5Gameplay() {
+        XCTAssertTrue(AppDelegate.isCounterLine("REPS 1/3"))
+        XCTAssertTrue(AppDelegate.isCounterLine("REPS"))
+        XCTAssertTrue(AppDelegate.isCounterLine("+1 rep ++"))
+        XCTAssertFalse(AppDelegate.isCounterLine("Report to the gym"))
+        // The 00:58 training frame (as the OCR read it) is gameplay; a pause menu is not.
+        let training = ["1.41 km", "REPS", "+1 rep ++ gr", "LOWER 12) 12)", "PUT DOWN O"]
+            .map { ScreenOCR.Block(text: $0, bounds: .zero) }
+        XCTAssertTrue(AppDelegate.isGameplayScreen(training))
+        let pause = ["MAP", "BRIEF", "STATS", "SETTINGS", "PHOTO STUDIO", "Help"].map { ScreenOCR.Block(text: $0, bounds: .zero) }
+        XCTAssertFalse(AppDelegate.isGameplayScreen(pause))
+        XCTAssertEqual(AppDelegate.buttonPromptAction("LOWER 12) 12)", standalone: false), "LOWER")
+        XCTAssertEqual(AppDelegate.buttonPromptAction("LIFT • ®", standalone: false), "LIFT")
+        XCTAssertEqual(AppDelegate.cleanReadingLine("1.41 km"), "1.41 km")
+        XCTAssertEqual(AppDelegate.lookupTermForTest("LOWER"), "下ろす")
+        XCTAssertEqual(AppDelegate.lookupTermForTest("RELEASE"), "離す")
+        XCTAssertEqual(AppDelegate.lookupTermForTest("LIFT"), "持ち上げる")
+        XCTAssertEqual(AppDelegate.lookupTermForTest("GET UP"), "起き上がる")
+        XCTAssertEqual(AppDelegate.lookupTermForTest("PULL-UPS"), "懸垂")
+        XCTAssertTrue(AppDelegate.isReadingScrap("REPS 2/3"))
+    }
+
+    /// Addendum 6 (01:04): the phone's messages split the same way each time.
+    func testAddendum6PhoneMessages() {
+        // Andy's message as lines: the heading stays apart, the fragment joins.
+        let lines = [
+            ScreenOCR.Block(text: "New message", bounds: CGRect(x: 0.40, y: 0.60, width: 0.10, height: 0.025)),
+            ScreenOCR.Block(text: "hey it's andy. just ask for", bounds: CGRect(x: 0.40, y: 0.565, width: 0.16, height: 0.025)),
+            ScreenOCR.Block(text: "me when u get here and", bounds: CGRect(x: 0.40, y: 0.532, width: 0.16, height: 0.025)),
+            ScreenOCR.Block(text: "we'll grab the clothes from", bounds: CGRect(x: 0.40, y: 0.499, width: 0.16, height: 0.025)),
+            ScreenOCR.Block(text: "my car.", bounds: CGRect(x: 0.40, y: 0.466, width: 0.05, height: 0.025)),
+        ]
+        let messages = AppDelegate.phoneBlocks(lines).map(\.text)
+        XCTAssertEqual(messages, ["New message",
+                                  "hey it's andy. just ask for\nme when u get here and\nwe'll grab the clothes from\nmy car."])
+        // The fragment "my car." alone, a little further down, still joins its message.
+        let gapped = AppDelegate.phoneBlocks([
+            ScreenOCR.Block(text: "we'll grab the clothes from", bounds: CGRect(x: 0.40, y: 0.50, width: 0.16, height: 0.025)),
+            ScreenOCR.Block(text: "my car.", bounds: CGRect(x: 0.40, y: 0.455, width: 0.05, height: 0.025))])
+        XCTAssertEqual(gapped.count, 1)
+        XCTAssertEqual(AppDelegate.lookupTermForTest("A Messages encrypted"), "メッセージは暗号化されています")
+        XCTAssertEqual(AppDelegate.lookupTermForTest("& Messages encrypted"), "メッセージは暗号化されています")
+    }
 }

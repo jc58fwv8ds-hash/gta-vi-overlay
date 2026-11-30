@@ -100,4 +100,29 @@ final class RecordingFrameTests: XCTestCase {
             }
         }
     }
+
+    /// Addenda 5-6 on a recording: per frame, gameplay or not, phone or not,
+    /// and the phone's messages as the reading path would see them.
+    /// GTA_SCREENS_VIDEO, GTA_SCREENS_AT.
+    func testScreensOnRecording() async throws {
+        let env = ProcessInfo.processInfo.environment
+        guard let video = env["GTA_SCREENS_VIDEO"], let at = env["GTA_SCREENS_AT"] else { throw XCTSkip("GTA_SCREENS_* not set") }
+        let generator = AVAssetImageGenerator(asset: AVURLAsset(url: URL(fileURLWithPath: video)))
+        generator.requestedTimeToleranceBefore = .zero
+        generator.requestedTimeToleranceAfter = .zero
+        for seconds in at.split(separator: ",").compactMap({ Double($0) }) {
+            let image = try await generator.image(at: CMTime(seconds: seconds, preferredTimescale: 600)).image
+            let raw = try ScreenOCR().recognizeBlocks(image)
+            let screen = AppDelegate.screenRulesThenJoin(raw, analysis: ScreenAnalysis.analyze(image))
+            let gameplay = !screen.phone && AppDelegate.isGameplayScreen(screen.blocks)
+            print("SCREEN \(seconds): phone \(screen.phone) gameplay \(gameplay)")
+            if screen.phone {
+                for b in AppDelegate.readableBlocks(screen.blocks, phone: true) {
+                    print("  MSG \(ReadingTranslationCache.key(b.text))")
+                }
+            } else {
+                print("  LINES " + raw.map { $0.text.replacingOccurrences(of: "\n", with: "/") }.joined(separator: " | "))
+            }
+        }
+    }
 }
