@@ -333,7 +333,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
                 if !lastIsHeading, let end = lastLine.last, !".!?…:".contains(end), let firstChar, firstChar.isLowercase,
                    // Lines of one bubble sit close (about a third of a line
                    // apart); the next bubble is a line or more away.
-                   gap >= -lineHeight * 0.5, gap <= lineHeight * 0.7, overlapX > 0 {
+                   // 0.9 (addendum 6, recording 005810: a bubble's lines sat
+                   // 0.7-0.9 apart while the phone shook; bubbles are ~1.07).
+                   gap >= -lineHeight * 0.5, gap <= lineHeight * 0.9, overlapX > 0 {
                     merged[merged.count - 1] = ScreenOCR.Block(text: last.text + "\n" + block.text,
                                                                bounds: last.bounds.union(block.bounds))
                     continue
@@ -4121,12 +4123,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     /// no plate trickling in later). Every message ends as a plate or in
     /// the panel; one that cannot is logged with the reason.
     private func reconcilePhone(_ messages: [ScreenOCR.Block], phone: CGRect, frame: CGImage) {
-        let keys = messages.map { ReadingTranslationCache.key($0.text) }
-        if keys == phoneShownKeys, plateTrackRef != nil {
+        let keys = messages.map { phoneMemoryKey(for: $0.text) ?? ReadingTranslationCache.key($0.text) }
+        if Set(keys) == Set(phoneShownKeys), plateTrackRef != nil {
             autoReadBusy = false; autoReadBusySince = nil
             return
         }
-        let missing = messages.filter { phoneMemory[ReadingTranslationCache.key($0.text)] == nil }
+        // A piece lying over a message already known (the OCR cut the bubble
+        // elsewhere this time) belongs to it: not translated on its own.
+        let known = messages.filter { phoneMemoryKey(for: $0.text) != nil }
+        let missing = messages.filter { block in
+            phoneMemoryKey(for: block.text) == nil && !known.contains { Self.overlapsVertically($0.bounds, block.bounds) }
+        }
         let generation = inputGeneration
         let autoGeneration = autoReadGeneration
         autoReadBusySince = Date()
@@ -4154,19 +4161,62 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         }
     }
 
+    /// The remembered message this text is (addendum 6): the same text, or
+    /// one the OCR read a little differently or only in part ("cy is andy
+    /// just ask for…", "y jast ask for") — word overlap 0.6, or most of its
+    /// words inside the remembered one.
+    private func phoneMemoryKey(for text: String) -> String? {
+        Self.matchMemoryKey(text, in: phoneMemory.keys)
+    }
+
+    /// Two blocks share at least half of the smaller one's height.
+    static func overlapsVertically(_ a: CGRect, _ b: CGRect) -> Bool {
+        let shared = min(a.maxY, b.maxY) - max(a.minY, b.minY)
+        let horizontal = min(a.maxX, b.maxX) - max(a.minX, b.minX)
+        return horizontal > 0 && shared >= 0.5 * min(a.height, b.height)
+    }
+
+    static func matchMemoryKey<S: Sequence>(_ text: String, in keys: S) -> String? where S.Element == String {
+        let key = ReadingTranslationCache.key(text)
+        var best: (key: String, score: Double)?
+        let words = Set(key.split(separator: " ").map(String.init))
+        for candidate in keys {
+            if candidate == key { return key }
+            guard words.count >= 2 else { continue }
+            let other = Set(candidate.split(separator: " ").map(String.init))
+            let common = Double(words.intersection(other).count)
+            let jaccard = common / Double(words.union(other).count)
+            let inside = common / Double(words.count)
+            let score = max(jaccard, inside >= 0.75 ? inside * 0.9 : 0)
+            if score >= 0.6, score > (best?.score ?? 0) { best = (candidate, score) }
+        }
+        return best?.key
+    }
+
     private func showPhone(_ messages: [ScreenOCR.Block], phone: CGRect, frame: CGImage) {
-        var results: [(source: String, translation: String, bounds: CGRect)] = []
-        for block in messages {
-            let key = ReadingTranslationCache.key(block.text)
-            if let value = phoneMemory[key] {
-                results.append((source: block.text, translation: value, bounds: block.bounds))
-            } else {
+        // Pieces of one remembered message become one plate over all of them.
+        var grouped: [(key: String, source: String, bounds: CGRect)] = []
+        let resolved = messages.map { (block: $0, key: phoneMemoryKey(for: $0.text)) }
+        for (block, ownKey) in resolved {
+            let key = ownKey ?? resolved.first { $0.key != nil && Self.overlapsVertically($0.block.bounds, block.bounds) }?.key
+            guard let key else {
                 logger.record("phone_message_dropped", fields: ["reason": "no_translation", "source": block.text])
+                continue
             }
+            if let index = grouped.firstIndex(where: { $0.key == key }) {
+                let longer = block.text.count > grouped[index].source.count ? block.text : grouped[index].source
+                grouped[index] = (key, longer, grouped[index].bounds.union(block.bounds))
+            } else {
+                grouped.append((key, block.text, block.bounds))
+            }
+        }
+        let results = grouped.compactMap { item -> (source: String, translation: String, bounds: CGRect)? in
+            guard let value = phoneMemory[item.key] else { return nil }
+            return (source: item.source, translation: value, bounds: item.bounds)
         }
         presentReading(results, phoneRect: phone, ocrFrame: frame,
                        videoSize: CGSize(width: frame.width, height: frame.height))
-        phoneShownKeys = messages.map { ReadingTranslationCache.key($0.text) }
+        phoneShownKeys = grouped.map(\.key)
         readingOverlayShown = true
         autoReadOverlayShown = true
         readingPanelAutoShown = readingPanel?.isVisible ?? false

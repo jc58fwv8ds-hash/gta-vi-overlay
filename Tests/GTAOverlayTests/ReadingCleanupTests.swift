@@ -556,4 +556,17 @@ final class ReadingCleanupTests: XCTestCase {
         XCTAssertEqual(AppDelegate.lookupTermForTest("A Messages encrypted"), "メッセージは暗号化されています")
         XCTAssertEqual(AppDelegate.lookupTermForTest("& Messages encrypted"), "メッセージは暗号化されています")
     }
+
+    /// Addendum 6: a message read slightly differently keeps its memory.
+    func testPhoneMemoryMatching() {
+        let memory = ["hey it s andy just ask for me when u get here and", "we ll grab the clothes from my car", "manatee s rest"]
+        XCTAssertEqual(AppDelegate.matchMemoryKey("cy is andy just ask for me when u get here and", in: memory), memory[0])
+        XCTAssertEqual(AppDelegate.matchMemoryKey("hey it's andy. just ask for me wh", in: memory), memory[0])
+        XCTAssertEqual(AppDelegate.matchMemoryKey("do the clothes from my car", in: memory), memory[1])
+        XCTAssertNil(AppDelegate.matchMemoryKey("see you at the gym tomorrow", in: memory))
+        XCTAssertTrue(AppDelegate.overlapsVertically(CGRect(x: 0.4, y: 0.5, width: 0.2, height: 0.06),
+                                                     CGRect(x: 0.42, y: 0.52, width: 0.05, height: 0.025)))
+        XCTAssertFalse(AppDelegate.overlapsVertically(CGRect(x: 0.4, y: 0.5, width: 0.2, height: 0.06),
+                                                      CGRect(x: 0.42, y: 0.40, width: 0.05, height: 0.025)))
+    }
 }

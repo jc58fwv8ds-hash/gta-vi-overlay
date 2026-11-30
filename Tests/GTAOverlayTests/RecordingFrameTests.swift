@@ -125,4 +125,27 @@ final class RecordingFrameTests: XCTestCase {
             }
         }
     }
+
+    /// Addendum 6: messages of later frames mapped onto those remembered from
+    /// the first one (GTA_SCREENS_VIDEO, GTA_SCREENS_AT; first time = memory).
+    func testPhoneMemoryOnRecording() async throws {
+        let env = ProcessInfo.processInfo.environment
+        guard let video = env["GTA_SCREENS_VIDEO"], let at = env["GTA_SCREENS_AT"] else { throw XCTSkip("GTA_SCREENS_* not set") }
+        let generator = AVAssetImageGenerator(asset: AVURLAsset(url: URL(fileURLWithPath: video)))
+        generator.requestedTimeToleranceBefore = .zero
+        generator.requestedTimeToleranceAfter = .zero
+        var memory: [String] = []
+        for seconds in at.split(separator: ",").compactMap({ Double($0) }) {
+            let image = try await generator.image(at: CMTime(seconds: seconds, preferredTimescale: 600)).image
+            let screen = AppDelegate.screenRulesThenJoin(try ScreenOCR().recognizeBlocks(image), analysis: ScreenAnalysis.analyze(image))
+            guard screen.phone else { print("MEM \(seconds): no phone"); continue }
+            let messages = AppDelegate.readableBlocks(screen.blocks, phone: true)
+            var mapped: [String] = []
+            for m in messages {
+                if let key = AppDelegate.matchMemoryKey(m.text, in: memory) { mapped.append("= " + key) }
+                else { let k = ReadingTranslationCache.key(m.text); memory.append(k); mapped.append("NEW " + k) }
+            }
+            print("MEM \(seconds): " + mapped.joined(separator: " | "))
+        }
+    }
 }
