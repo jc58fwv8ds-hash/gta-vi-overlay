@@ -88,6 +88,21 @@ final class PlamoTranslator {
     /// pronouns and speakers to stay consistent. Subtitles only.
     struct PreviousLine: Sendable { let source: String; let translation: String }
     @TaskLocal static var previousSubtitle: PreviousLine?
+    /// A second try without the example pairs (addendum 7, leftover English).
+    @TaskLocal static var plainPrompt = false
+
+    /// Ordinary English words of the input that came back untranslated:
+    /// words of four or more letters written in lowercase in the input (so
+    /// not names), found as Latin words in the output, other than key names.
+    static func leftoverEnglish(input: String, output: String) -> [String] {
+        let inputWords = Set(input.split(whereSeparator: { !$0.isLetter })
+            .map(String.init).filter { $0.count >= 4 && $0 == $0.lowercased() })
+        let keys = Set(ReadingRules.current.keyNames.map { $0.lowercased() })
+        return output.split(whereSeparator: { !($0.isASCII && $0.isLetter) })
+            .map(String.init).filter { $0.count >= 4 }
+            .map { $0.lowercased() }
+            .filter { inputWords.contains($0) && !keys.contains($0) }
+    }
     /// The trial reading engine (note 0746), used only when the reading
     /// prompt asks for it.
     let gemma = GemmaEngine()
@@ -342,7 +357,21 @@ final class PlamoTranslator {
         guard !inputLines.isEmpty else { throw TranslationError.emptyTranslation }
         let combined = try await requestTranslation(text, maxTokens: maxTokens)
         if Self.coversAllLines(combined, inputLines: inputLines),
-           !Self.isEchoedExample(input: text, output: combined) { return combined }
+           !Self.isEchoedExample(input: text, output: combined) {
+            // Addendum 7: an ordinary English word left in the Japanese
+            // (「手続きを全部 starting されてるのよ」) is a failed translation;
+            // asked once more another way, the better of the two is kept.
+            let leftover = Self.leftoverEnglish(input: text, output: combined)
+            guard !leftover.isEmpty else { return combined }
+            onDiagnostic?("translation_leftover_english", ["words": leftover.joined(separator: " ")])
+            if let again = try? await Self.$plainPrompt.withValue(true, operation: {
+                try await requestTranslation(text, maxTokens: maxTokens)
+            }), Self.coversAllLines(again, inputLines: inputLines),
+               Self.leftoverEnglish(input: text, output: again).count < leftover.count {
+                return again
+            }
+            return combined
+        }
         // Keep multi-line context in the first request. If Plamo drops a
         // line, fall back to per-line translation — but never let one bad
         // line take the whole block down with it. Lines that succeed are
@@ -627,7 +656,16 @@ final class PlamoTranslator {
             return Set((0..<(chars.count - 1)).map { String(chars[$0...$0 + 1]) })
         }
         let outputPairs = bigrams(trimmed)
-        for (answer, exampleSource) in exampleAnswers where source != exampleSource {
+        // An input that holds the example's own English is that example in
+        // context ("Cal: Yeah. Chicks are all about it, man." for "Chicks are
+        // all about it."): its answer is right, not an echo (addendum 7).
+        let inputWords = Set(source.lowercased().split(whereSeparator: { !$0.isLetter && $0 != "'" }).map(String.init))
+        func contains(_ example: String) -> Bool {
+            let words = Set(example.lowercased().split(whereSeparator: { !$0.isLetter && $0 != "'" }).map(String.init))
+            guard words.count >= 3 else { return false }
+            return Double(words.intersection(inputWords).count) / Double(words.count) >= 0.75
+        }
+        for (answer, exampleSource) in exampleAnswers where source != exampleSource && !contains(exampleSource) {
             if answer.count < 10 {
                 // Short answers ("閉じる") only by exact match.
                 if trimmed == answer { return true }
@@ -677,22 +715,29 @@ final class PlamoTranslator {
         // Reading mode (note 0746): the work's atmosphere, the characters,
         // the first-person rule, the tone, context-dependent slang and the
         // key glossary go first, as Plamo's reference context.
-        let system: [[String: String]] = prompt.map {
+        var system: [[String: String]] = prompt.map {
             [["role": "system", "content": $0.plamoSystemMessage(for: text, conditional: conditional)]]
         } ?? []
+        if Self.plainPrompt {
+            system = [["role": "system", "content": "英語の単語を訳文に残さず、すべて自然な日本語にする。"]]
+        }
         // Subtitles (note 1035 A4): the previous line and its translation
         // go in as the last example pair, after the fixed ones. As a
         // system context it changed nothing in 30 real lines and doubled
         // the time (167 -> 348 ms median): the context has to lead the
         // prompt, which voids the server's cached few-shot prefix.
         var previousPair: [[String: String]] = []
-        if prompt == nil, let previous = Self.previousSubtitle {
+        // Only the same speaker going on (or a line with no speaker): across
+        // a change of speaker the previous reply leaked in (addendum 7:
+        // Brian's line began 「ああ、そうだな」 after Jason's 「ああ、もちろんだ」).
+        if prompt == nil, let previous = Self.previousSubtitle,
+           Self.speakerOf(text) == nil || Self.speakerOf(text) == Self.speakerOf(previous.source) {
             previousPair = [["role": "user", "content": previous.source],
                             ["role": "assistant", "content": previous.translation]]
         }
         request.httpBody = try JSONSerialization.data(withJSONObject: [
             "model": "plamo-3-translate",
-            "messages": system + examples + Self.speakerGenderExamples(for: text) + previousPair
+            "messages": system + (Self.plainPrompt ? [] : examples + Self.speakerGenderExamples(for: text) + previousPair)
                 + [["role": "user", "content": text]],
             "chat_template_kwargs": ["source_lang": Self.sourceLanguage(for: text),
                                       "target_lang": "ja"],
@@ -710,14 +755,60 @@ final class PlamoTranslator {
         }
         // The previous line's translation echoed back for a different
         // line: ask again without it.
-        if let previous = Self.previousSubtitle, prompt == nil,
-           translation == previous.translation, text != previous.source {
+        if let previous = Self.previousSubtitle, prompt == nil, text != previous.source,
+           translation == previous.translation || Self.nearlySame(translation, previous.translation) {
             onDiagnostic?("subtitle_context_echo", [:])
             return try await Self.$previousSubtitle.withValue(nil) {
                 try await requestTranslation(text, maxTokens: maxTokens)
             }
         }
-        return ReadingPrompt.applyTone(Self.correctKatakana(translation), tone: tone)
+        return ReadingPrompt.applyTone(Self.fixKnownSpeakers(source: text, output: Self.correctKatakana(translation)), tone: tone)
+    }
+
+    /// The speaker label of a subtitle's first line ("Brian: ..." -> "Brian").
+    static func speakerOf(_ text: String) -> String? {
+        let first = text.components(separatedBy: "\n").first?.trimmingCharacters(in: .whitespaces) ?? ""
+        guard let colon = first.range(of: ": ") else { return nil }
+        let label = String(first[first.startIndex..<colon.lowerBound])
+        return label.count <= 24 ? label : nil
+    }
+
+    /// Almost the same text (character pairs, 85 %), for the previous-line echo.
+    static func nearlySame(_ a: String, _ b: String) -> Bool {
+        func pairs(_ t: String) -> Set<String> {
+            let c = Array(t); guard c.count >= 2 else { return [t] }
+            return Set((0..<(c.count - 1)).map { String(c[$0...$0 + 1]) })
+        }
+        let pa = pairs(a), pb = pairs(b)
+        guard pa.count >= 6, pb.count >= 6 else { return false }
+        return Double(pa.intersection(pb).count) / Double(min(pa.count, pb.count)) >= 0.85
+    }
+
+    /// A known character's line keeps that character's Japanese name as its
+    /// label (addendum 7: with more example pairs the small model wrote
+    /// 「ジェイソン：」 for Brian's lines).
+    static let knownSpeakers: [String: String] = {
+        var map: [String: String] = [:]
+        for (en, ja) in ReadingPrompt.maleCharacters + ReadingPrompt.femaleCharacters { map[en] = ja }
+        for (en, ja) in femaleSpeakers { map[en] = ja }
+        map["Arnold"] = "アーノルド"; map["Mandy"] = "マンディ"; map["Shirley"] = "シャーリー"; map["Kenton"] = "ケントン"
+        return map
+    }()
+
+    static func fixKnownSpeakers(source: String, output: String) -> String {
+        let sourceLines = source.components(separatedBy: "\n")
+        var outLines = output.components(separatedBy: "\n")
+        guard sourceLines.count == outLines.count else { return output }
+        for index in sourceLines.indices {
+            let line = sourceLines[index].trimmingCharacters(in: .whitespaces)
+            guard let colon = line.range(of: ": "),
+                  let name = knownSpeakers[String(line[line.startIndex..<colon.lowerBound])] else { continue }
+            let out = outLines[index]
+            if let mark = out.range(of: "："), out.distance(from: out.startIndex, to: mark.lowerBound) <= 12 {
+                outLines[index] = name + "：" + out[mark.upperBound...]
+            }
+        }
+        return outLines.joined(separator: "\n")
     }
 
     /// The 0.8B model misspells established katakana loanwords

@@ -368,7 +368,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     /// "ento") and no lines made mostly of misread words ("Cal up the kusty
     /// wnen sne's out.").
     static func readableBlocks(_ blocks: [ScreenOCR.Block], phone: Bool = false) -> [ScreenOCR.Block] {
-        blocks.compactMap { block -> ScreenOCR.Block? in
+        // A credits screen is not read at all (addendum 7).
+        if blocks.contains(where: { $0.text.components(separatedBy: "\n").contains(where: isCreditLine) }) { return [] }
+        return blocks.compactMap { block -> ScreenOCR.Block? in
             if isControlLabelBlock(block.text) { return nil }
             if block.bounds.minX < 0.004 || block.bounds.maxX > 0.996 { return nil }
             let lines = block.text.components(separatedBy: "\n").filter { !isReadingScrap($0, phone: phone) }
@@ -393,7 +395,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         // A footer of controls with a screen title mixed in ("PHOTO STUDIO •
         // SELECT X BACK", addendum 2 item 4): not read. Checked on the raw
         // line, before cleaning reshapes it.
-        if isMostlyControlRow(raw) || isCounterLine(raw) { return true }
+        if isMostlyControlRow(raw) || isCounterLine(raw) || isCreditLine(raw) || isSoundDescription(raw) { return true }
         let line = cleanReadingLine(raw).trimmingCharacters(in: .whitespaces)
         if line.isEmpty { return true }
         if lookupReadingTerm(line) != nil { return false }
@@ -949,6 +951,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
                 self?.applyRecordingOutcome(.saved(result))
             }
         }
+        capture.subtitleTopProvider = { [weak self] in self?.subtitleTopForRecording() ?? 0.16 }
         capture.subtitleTextProvider = { [weak self] in
             self?.subtitleTextForRecording() ?? ""
         }
@@ -1120,6 +1123,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             // and keeps the raw text.
             var observedText = result.text
             var frameDropped: [String] = []
+            // The plate follows the English's current top (addendum 7).
+            if !result.text.isEmpty { self.noteSubtitleTop(result.top) }
             if !self.collectionMode {
                 let stripped = Self.stripSubtitleNoise(result.text)
                 observedText = stripped.kept.joined(separator: "\n")
@@ -1636,15 +1641,54 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             }
         let isFragment: (String) -> Bool = {
             isUIFragmentLine($0) || SubtitleNoiseFilter.isGarbageLine($0) || isCutPreviewLine($0)
+                || isSoundDescription($0) || isCreditLine($0)
         }
         var kept = lines.filter { !isFragment($0) }
         var dropped = lines.filter { isFragment($0) }
+        // A credits frame: the names around a role line go too (addendum 7).
+        if lines.contains(where: isCreditLine) {
+            dropped += kept.filter { !$0.contains(":") }
+            kept = kept.filter { $0.contains(":") }
+        }
         let strays = Set(SubtitleNoiseFilter.strayLineIndices(kept))
         if !strays.isEmpty {
             dropped += strays.sorted().map { kept[$0] }
             kept = kept.enumerated().filter { !strays.contains($0.offset) }.map(\.element)
         }
         return (kept, dropped)
+    }
+
+    /// A sound or music description (addendum 7): "[♪ Had a Dad - Jane's
+    /// Addiction ♪]" was shown as 「♪ 親父がいる － ジェーンの中毒 ♪」, "[music
+    /// ends] S" as 「音楽は終わる S」. Music marks, a line wrapped in brackets
+    /// (even with one bracket lost), or a bare sound word with no speaker.
+    static let soundWords: Set<String> = [
+        "music", "song", "laughs", "laughing", "chuckles", "sighs", "grunts", "groans", "screams", "screaming",
+        "panting", "gasps", "coughs", "sniffs", "crying", "sobbing", "whispers", "whistles", "urinating",
+        "vomiting", "snoring", "applause", "cheering", "gunshot", "gunshots", "explosion", "siren", "sirens",
+        "phone rings", "phone ringing", "doorbell", "knocking", "engine", "tires screech", "glass shatters",
+        "music ends", "music playing", "music continues", "music stops", "indistinct chatter", "chatter",
+        "static", "beeping", "silence", "inaudible", "indistinct"]
+    static func isSoundDescription(_ line: String) -> Bool {
+        let t = line.trimmingCharacters(in: .whitespaces)
+        if t.contains("♪") || t.contains("♫") { return true }
+        if t.hasPrefix("[") || t.hasSuffix("]") || (t.hasPrefix("(") && t.hasSuffix(")")) { return true }
+        guard !t.contains(":") else { return false }
+        let letters = String(t.lowercased().filter { (c: Character) in c.isLetter || c == " " })
+        let words: [String] = letters.components(separatedBy: " ").filter { $0.count > 1 }
+        let core = words.joined(separator: " ")
+        return soundWords.contains(core)
+    }
+
+    /// Film or show credits (addendum 7: an in-game film's credits got a
+    /// reading plate, 「オリジナルアイデアに基づく ヨハネス ZUCH」).
+    static let creditWords = ["written by", "directed by", "starring", "produced by", "executive producer",
+                              "music by", "screenplay", "based on an original idea", "original idea by",
+                              "director of photography", "edited by", "casting by", "story by", "created by",
+                              "co-starring", "featuring", "special thanks", "in association with", "presents"]
+    static func isCreditLine(_ line: String) -> Bool {
+        let t = line.lowercased()
+        return creditWords.contains { t.contains($0) }
     }
 
     /// A phone list preview read as a subtitle (note 2352 P1-7: "my rum i..."
@@ -4929,6 +4973,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         subtitleTextLock.lock()
         displayedSubtitleText = text
         subtitleTextLock.unlock()
+    }
+
+    private var displayedSubtitleTop: CGFloat = 0.16
+    private func noteSubtitleTop(_ top: CGFloat) {
+        overlay?.setSubtitleTop(top)
+        subtitleTextLock.lock(); displayedSubtitleTop = top; subtitleTextLock.unlock()
+    }
+    private func subtitleTopForRecording() -> CGFloat {
+        subtitleTextLock.lock(); defer { subtitleTextLock.unlock() }
+        return displayedSubtitleTop
     }
 
     private func noteSubtitleCleared() {

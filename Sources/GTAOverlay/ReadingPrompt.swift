@@ -92,7 +92,7 @@ struct ReadingPrompt: Sendable {
     /// The reference context: atmosphere, characters, first-person rule,
     /// tone, and the context-dependent slang found in `text`.
     func contextText(conditional: [PlamoTranslator.ConditionalSlang], rules: ReadingRules = .current) -> String {
-        var lines = [atmosphere, Self.characterLine, rules.firstPerson]
+        var lines = [atmosphere, Self.characterLine, rules.priorities, rules.firstPerson]
         if tone == .mild, !rules.mildNote.isEmpty {
             lines.append(rules.mildNote)
         }
@@ -148,6 +148,7 @@ struct ReadingPrompt: Sendable {
 /// from Application Support/GTAOverlay/reading-rules.txt, whose canonical
 /// copy is data/reading-rules.txt. `[見出し]` sections; `#` lines are notes.
 struct ReadingRules: Sendable {
+    var priorities = ""
     var firstPerson = ""
     var mildNote = ""
     var mildReplacements: [(String, String)] = []
@@ -196,6 +197,7 @@ struct ReadingRules: Sendable {
             }
         }
         var rules = ReadingRules()
+        rules.priorities = body("優先順位").joined(separator: "\n")
         rules.firstPerson = body("一人称").joined(separator: "\n")
         rules.mildNote = body("控えめトーン").joined(separator: "\n")
         rules.mildReplacements = pairs("控えめ置換")

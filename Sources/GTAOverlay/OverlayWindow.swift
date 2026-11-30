@@ -34,6 +34,22 @@ final class OverlayWindow: NSPanel {
 
     func clear() { show("") }
 
+    /// Follows the English subtitle's current top (addendum 7): when the
+    /// English grows from one line to two, the plate moves up at once
+    /// instead of covering it until the next translation arrives.
+    func setSubtitleTop(_ top: CGFloat) {
+        guard abs(top - translationView.subtitleTop) > 0.002 else { return }
+        translationView.subtitleTop = top
+        if !translationView.translation.isEmpty { translationView.needsDisplay = true }
+    }
+
+    /// The plate's bottom edge above an English subtitle whose top is at
+    /// `subtitleTop` (normalized from the bottom), in a picture `height`
+    /// high: zero overlap, plus a margin (addendum 7, item 1).
+    static func plateBottom(subtitleTop: CGFloat, height: CGFloat) -> CGFloat {
+        subtitleTop * height + 8 * (height / 1080) + height * 0.012
+    }
+
     /// Renders the overlay exactly as drawn on screen (transparent card and
     /// text), for the snapshot feature.
     func snapshotImage() -> NSImage? {
@@ -84,9 +100,11 @@ private final class TranslationView: NSView {
         // the English line, and the English showed through its edge
         // (supervisor note 2330, frames of the 23:20 recording). An extra
         // 1.2 % of the video height keeps the two apart.
-        let gap = 8 + videoRect.height * 0.012
-        let y = min(max(sourceTop + gap, videoRect.minY + 8),
-                    videoRect.maxY - height - 8)
+        // Addendum 7 (the reference's own rule): the plate sits right above
+        // the English, never on it, and a longer translation grows upward.
+        let bottom = videoRect.minY + OverlayWindow.plateBottom(subtitleTop: subtitleTop, height: videoRect.height)
+        let y = min(max(bottom + 6, videoRect.minY + 8), videoRect.maxY - height - 8)
+        _ = sourceTop
         let rect = NSRect(x: (bounds.width - width) / 2, y: y,
                           width: width, height: height)
         NSColor.black.withAlphaComponent(0.67).setFill()

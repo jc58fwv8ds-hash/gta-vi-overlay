@@ -353,9 +353,9 @@ final class ReadingCleanupTests: XCTestCase {
         let data = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
             .deletingLastPathComponent().appendingPathComponent("data")
         let pairs = PlamoTranslator.loadFewShot(from: data.appendingPathComponent("fewshot.json"))
-        XCTAssertEqual(pairs.count, 120)   // 58 pairs at 1025, +2 at 2352 P1-9
+        XCTAssertEqual(pairs.count, 156)   // 58 pairs at 1025, +2 at 2352 P1-9, +18 at addendum 7
         XCTAssertEqual(pairs.first?["content"], "Manager: Please, no... don't do this to me!")
-        XCTAssertEqual(pairs.last?["content"], "よう、ジェイソン！調子はどうだ？")
+        XCTAssertEqual(pairs.last?["content"], "ああ。女の子はみんな夢中なんだよ。")
         // The synced copy the app reads is the same file.
         XCTAssertEqual(PlamoTranslator.fewShotExamples, pairs)
 
@@ -374,6 +374,7 @@ final class ReadingCleanupTests: XCTestCase {
         作品の雰囲気:
         雰囲気
         \(ReadingPrompt.characterLine)
+        \(rules.priorities)
         一人称は、男性と分かる話者のセリフだけ「俺」、それ以外は「私」にする（なるべく省く）。
         性器などの直接的な表現は婉曲に言い換える（配信向け）。
         「cap」は文脈に合うときだけ「嘘」の意味（帽子）。
@@ -568,5 +569,36 @@ final class ReadingCleanupTests: XCTestCase {
                                                      CGRect(x: 0.42, y: 0.52, width: 0.05, height: 0.025)))
         XCTAssertFalse(AppDelegate.overlapsVertically(CGRect(x: 0.4, y: 0.5, width: 0.2, height: 0.06),
                                                       CGRect(x: 0.42, y: 0.40, width: 0.05, height: 0.025)))
+    }
+
+    /// Addendum 7.
+    func testAddendum7() {
+        // Item 1: the plate above the English, and at least 2.5 s on screen.
+        XCTAssertGreaterThan(OverlayWindow.plateBottom(subtitleTop: 0.12, height: 1080), 0.12 * 1080)
+        XCTAssertEqual(DisplaySettings.minimumHold(for: "はい", factor: 1), 2.5)
+        XCTAssertGreaterThan(DisplaySettings.minimumHold(for: String(repeating: "あ", count: 40), factor: 1), 2.5)
+        // Item 2: sound descriptions and credits are not subtitles.
+        XCTAssertTrue(AppDelegate.isSoundDescription("[♪ Had a Dad - Jane's Addiction ♪]"))
+        XCTAssertTrue(AppDelegate.isSoundDescription("♪ Had a Dad - Jane's Addiction"))
+        XCTAssertTrue(AppDelegate.isSoundDescription("[music ends"))
+        XCTAssertTrue(AppDelegate.isSoundDescription("urinating"))
+        XCTAssertFalse(AppDelegate.isSoundDescription("Cal: Music ends when the cops show up."))
+        XCTAssertTrue(AppDelegate.isCreditLine("Based on an original idea by"))
+        XCTAssertTrue(AppDelegate.isCreditLine("Directed by Johannes Zuch"))
+        let credits = AppDelegate.stripSubtitleNoise("Based on an original idea by\nJOHANNES ZUCH")
+        XCTAssertTrue(credits.kept.isEmpty)
+        let speech = AppDelegate.stripSubtitleNoise("Jason: [sighs] Let's go.\n[♪ music ♪]")
+        XCTAssertEqual(speech.kept, ["Jason: Let's go."])
+        // Item 3: English left in the Japanese is caught; names and keys are not.
+        XCTAssertEqual(PlamoTranslator.leftoverEnglish(input: "starting all the paperwork", output: "手続きを全部 starting されてるのよ"), ["starting"])
+        XCTAssertTrue(PlamoTranslator.leftoverEnglish(input: "Meet Brian at Shift", output: "Brian に Shift で会え").isEmpty)
+        XCTAssertEqual(PlamoTranslator.fixKnownSpeakers(source: "Brian: You got your gun on you?", output: "ジェイソン：銃を持ってるのか？"),
+                       "ブライアン：銃を持ってるのか？")
+        XCTAssertEqual(PlamoTranslator.speakerOf("Brian: Do what now?"), "Brian")
+        XCTAssertNil(PlamoTranslator.speakerOf("and then one day"))
+        XCTAssertTrue(PlamoTranslator.nearlySame("ブライアン：ああ、もちろんだ。", "ブライアン：ああ、もちろんだ！"))
+        // Item 4: the priorities are in the rulebook and the reading context.
+        XCTAssertTrue(ReadingRules.current.priorities.contains("辞書"))
+        XCTAssertEqual(AppDelegate.lookupTermForTest("Poverty Flippers"), "ポバティ・フリッパーズ")
     }
 }

@@ -27,9 +27,10 @@ enum DisplaySettings {
 
     /// How long a subtitle stays at least after it was shown (note 1035
     /// B6): 1.2 s plus about 14 Japanese characters a second, times the
-    /// user's factor; never under the old 0.7 s, at most 8 s.
+    /// user's factor; never under 2.5 s (addendum 7), at most 8 s.
     static func minimumHold(for translation: String, factor: Double = subtitleHoldFactor) -> TimeInterval {
         let chars = translation.filter { !$0.isWhitespace }.count
-        return min(8, max(0.7, (1.2 + Double(chars) * 0.07) * factor))
+        // At least 2.5 s (addendum 7: the reference's rule; 0.7 s before).
+        return min(8, max(2.5, (1.2 + Double(chars) * 0.07) * factor))
     }
 }

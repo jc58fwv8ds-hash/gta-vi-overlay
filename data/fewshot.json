@@ -247,5 +247,95 @@
     "user": "Hey Jason! Was good?",
     "assistant": "よう、ジェイソン！調子はどうだ？",
     "note": "Note 2352 P1-9: Was good = wassup（「うまいぞ」は誤り）。"
+  },
+  {
+    "user": "Yeah. With your bun in her oven, dude!",
+    "assistant": "ああ。お前の子を彼女に孕ませてな、相棒！",
+    "note": "Addendum 7（録画3本の誤訳。実際の字幕行そのまま）: bun in the oven＝妊娠"
+  },
+  {
+    "user": "hunger eludes me.",
+    "assistant": "食欲がないんだ。",
+    "note": "Addendum 7（録画3本の誤訳。実際の字幕行そのまま）: 意味の反転を防ぐ"
+  },
+  {
+    "user": "Just.. don't piss the bed again.",
+    "assistant": "とにかく……また寝小便すんなよ。",
+    "note": "Addendum 7（録画3本の誤訳。実際の字幕行そのまま）: piss the bed＝寝小便"
+  },
+  {
+    "user": "Whoa, can you go express yourself somewhere else?",
+    "assistant": "おい、自己表現はよそでやってくれないか？",
+    "note": "Addendum 7（録画3本の誤訳。実際の字幕行そのまま）: express の取り違え防止"
+  },
+  {
+    "user": "Gold necklace, spells out Tomás. For my girl,\nit's our little boy's name...",
+    "assistant": "金のネックレスで、トマスって綴りだ。彼女に贈る、\n俺たちの坊やの名前なんだ……",
+    "note": "Addendum 7（録画3本の誤訳。実際の字幕行そのまま）: spell out＝綴り"
+  },
+  {
+    "user": "So. what you think? You wanna lock that in today?",
+    "assistant": "で、どうする？今日中に決めちゃう？",
+    "note": "Addendum 7（録画3本の誤訳。実際の字幕行そのまま）: lock in＝確定"
+  },
+  {
+    "user": "Great, thanks! Well get that ready for you,\nshould just be a couple a days.",
+    "assistant": "よし、ありがとう！用意しておくよ、\n数日で済むはずだ。",
+    "note": "Addendum 7（録画3本の誤訳。実際の字幕行そのまま）: a couple a days＝数日"
+  },
+  {
+    "user": "You know, with Lucia and ghosting, it's...",
+    "assistant": "ほら、ルシアが連絡を絶ってるのは……",
+    "note": "Addendum 7（録画3本の誤訳。実際の字幕行そのまま）: ghosting＝連絡を絶つ"
+  },
+  {
+    "user": "Get 'em Out!, Poverty Flippers, you know.",
+    "assistant": "『ゲット・エム・アウト！』とか『ポバティ・フリッパーズ』とかさ。",
+    "note": "Addendum 7（録画3本の誤訳。実際の字幕行そのまま）: 番組名はカタカナ"
+  },
+  {
+    "user": "Let's line this puppy up.",
+    "assistant": "こいつを並べようぜ。",
+    "note": "Addendum 7（録画3本の誤訳。実際の字幕行そのまま）: this puppy＝対象物"
+  },
+  {
+    "user": "We gotta reach the rise.",
+    "assistant": "ハイライズに着かなきゃ。",
+    "note": "Addendum 7（録画3本の誤訳。実際の字幕行そのまま）: the rise＝High-Rise"
+  },
+  {
+    "user": "before the city gets a nuclear makeover.",
+    "assistant": "街が大改造される前にね。",
+    "note": "Addendum 7（録画3本の誤訳。実際の字幕行そのまま）: nuclear makeover＝大改造"
+  },
+  {
+    "user": "They're lettin' me out.",
+    "assistant": "出所できるの。",
+    "note": "Addendum 7（録画3本の誤訳。実際の字幕行そのまま）: 刑務所の文脈"
+  },
+  {
+    "user": "They're putting me in a holding pattern and starting all the\npaperwork.",
+    "assistant": "待機扱いにして、書類の手続きを全部\n始めてくれてるの。",
+    "note": "Addendum 7（録画3本の誤訳。実際の字幕行そのまま）: 英単語を残さない"
+  },
+  {
+    "user": "You enjoy acting like a giant ass?",
+    "assistant": "バカみたいな真似して楽しいか？",
+    "note": "Addendum 7（録画3本の誤訳。実際の字幕行そのまま）: ass＝馬鹿者"
+  },
+  {
+    "user": "So.. Uh... Is that it? Is this getting physical?",
+    "assistant": "で……えっと……そういうこと？殴り合いになるのか？",
+    "note": "Addendum 7（録画3本の誤訳。実際の字幕行そのまま）: getting physical＝手が出る"
+  },
+  {
+    "user": "We're ready when you are.",
+    "assistant": "こっちはいつでもいいですよ。",
+    "note": "Addendum 7（録画3本の誤訳。実際の字幕行そのまま）: 定型句"
+  },
+  {
+    "user": "Yeah. Chicks are all about it, man.",
+    "assistant": "ああ。女の子はみんな夢中なんだよ。",
+    "note": "Addendum 7（録画3本の誤訳。実際の字幕行そのまま）: be all about＝夢中"
   }
 ]

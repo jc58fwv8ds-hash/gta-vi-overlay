@@ -65,6 +65,9 @@ final class CaptureSource: NSObject, InputSource, AVCaptureVideoDataOutputSample
     /// because burned text sits in the subtitle band and would
     /// feed straight back into the subtitle OCR.
     var subtitleTextProvider: (() -> String)?
+    /// The English subtitle's top (normalized from the bottom), so the burned
+    /// plate sits above it like the one on screen (addendum 7).
+    var subtitleTopProvider: (() -> CGFloat)?
     /// The reading panel's blocks while it is on screen ([] otherwise);
     /// burned into the right side of recorded frames (note 0140).
     var readingPanelProvider: (() -> [(translation: String, source: String)])?
@@ -1480,14 +1483,16 @@ final class CaptureSource: NSObject, InputSource, AVCaptureVideoDataOutputSample
         }
         if !text.isEmpty {
             let plate: CIImage
-            let plateKey = "\(DisplaySettings.subtitleScale)\u{4}" + text
+            let top = subtitleTopProvider?() ?? 0.16
+            let plateKey = "\(DisplaySettings.subtitleScale)\u{4}\(Int(top * 200))\u{4}" + text
             if let cache = burnInPlateCache, cache.text == plateKey,
                cache.width == width, cache.height == height {
                 plate = cache.image
             } else {
                 guard let rendered = Self.renderSubtitlePlate(text: text,
                                                               frameWidth: width,
-                                                              frameHeight: height)
+                                                              frameHeight: height,
+                                                              subtitleTop: top)
                 else { return nil }
                 plate = rendered
                 burnInPlateCache = (plateKey, rendered, width, height)
@@ -1604,8 +1609,17 @@ final class CaptureSource: NSObject, InputSource, AVCaptureVideoDataOutputSample
         }
     }
 
+    private static func plateHeightFor(text: String, frameWidth: Int, frameHeight: Int) -> CGFloat {
+        let fontSize = CGFloat(frameHeight) * 0.037 * DisplaySettings.subtitleScale
+        let bounds = (text as NSString).boundingRect(
+            with: CGSize(width: CGFloat(frameWidth) * 0.86, height: .greatestFiniteMagnitude),
+            options: [.usesLineFragmentOrigin, .usesFontLeading],
+            attributes: [.font: NSFont.systemFont(ofSize: fontSize, weight: .semibold)])
+        return ceil(bounds.height) + 26
+    }
+
     static func renderSubtitlePlate(text: String, frameWidth: Int,
-                                            frameHeight: Int) -> CIImage? {
+                                            frameHeight: Int, subtitleTop: CGFloat = 0.16) -> CIImage? {
         let fontSize = CGFloat(frameHeight) * 0.037 * DisplaySettings.subtitleScale
         let paragraph = NSMutableParagraphStyle()
         paragraph.alignment = .center
@@ -1622,7 +1636,11 @@ final class CaptureSource: NSObject, InputSource, AVCaptureVideoDataOutputSample
         let padX: CGFloat = 26, padY: CGFloat = 13
         let plateWidth = ceil(textBounds.width) + padX * 2
         let plateHeight = ceil(textBounds.height) + padY * 2
-        let marginBottom = CGFloat(frameHeight) * 0.055
+        // Right above the English subtitle, never on it (addendum 7); the
+        // fixed 5.5 % from the bottom laid the plate over the English in
+        // every recording.
+        let marginBottom = min(OverlayWindow.plateBottom(subtitleTop: subtitleTop, height: CGFloat(frameHeight)),
+                               CGFloat(frameHeight) - plateHeightFor(text: text, frameWidth: frameWidth, frameHeight: frameHeight) - 8)
         let plateX = (CGFloat(frameWidth) - plateWidth) / 2
         return renderCanvas(width: frameWidth, height: frameHeight) {
         let plateRect = NSRect(x: plateX, y: marginBottom,
