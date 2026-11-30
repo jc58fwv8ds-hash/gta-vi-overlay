@@ -348,6 +348,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     /// `phone`: a message list's previews are cut with "..." by design;
     /// there only a short cut line (four words or fewer) is a scrap.
     static func isReadingScrap(_ raw: String, phone: Bool = false) -> Bool {
+        // A footer of controls with a screen title mixed in ("PHOTO STUDIO •
+        // SELECT X BACK", addendum 2 item 4): not read. Checked on the raw
+        // line, before cleaning reshapes it.
+        if isMostlyControlRow(raw) { return true }
         let line = cleanReadingLine(raw).trimmingCharacters(in: .whitespaces)
         if line.isEmpty { return true }
         if lookupReadingTerm(line) != nil { return false }
@@ -371,6 +375,27 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         let bad = lowercase.filter(misspelled).count
         if bad >= 2, Double(bad) / Double(max(1, words.count)) >= 0.3 { return true }
         return false
+    }
+
+    /// A row whose parts are mostly controls (addendum 2 item 4): split at
+    /// bullets, bars and button glyphs; half or more of the parts (two at
+    /// least) are navigation labels.
+    static func isMostlyControlRow(_ line: String) -> Bool {
+        var parts: [String] = []
+        var current: [String] = []
+        for token in line.split(separator: " ").map(String.init) {
+            let core = token.filter { $0.isLetter || $0.isNumber }.lowercased()
+            let separator = core.isEmpty || core.count == 1 || promptGlyphs.contains(token.lowercased())
+            if separator {
+                if !current.isEmpty { parts.append(current.joined(separator: " ")); current = [] }
+            } else {
+                current.append(core)
+            }
+        }
+        if !current.isEmpty { parts.append(current.joined(separator: " ")) }
+        guard parts.count >= 2 else { return false }
+        let controls = parts.filter { navigationLabels.contains($0) || bookControlLabels.contains($0) }.count
+        return controls >= 2 && Double(controls) / Double(parts.count) >= 0.5
     }
 
     /// A block that is only screen controls (note 2352 P1-8): SCROLL, SEND,
@@ -3847,24 +3872,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
                                                      "contact": contact ?? ""])
             return
         }
-        let kind = Self.readingLayoutKind(results.map(\.source))
-        switch kind {
-        case .snsChips:
-            readingPanel?.orderOut(nil)
-            let chips = Self.chipBlocks(results, logger: logger).map {
-                (source: $0.source, translation: ReadingLayout.withoutHandles($0.translation), bounds: $0.bounds)
-            }
-            readingOverlay?.show(blocks: chips, videoSize: videoSize)
-        case .messagesPanel, .panelAndChips:
-            if readingPanel == nil { readingPanel = ReadingPanel() }
-            if let preview { readingPanel?.align(to: preview.contentRect(forFrameRect: preview.frame)) }
-            readingPanel?.show(blocks: results)
-            readingOverlay?.show(blocks: kind == .messagesPanel ? [] : Self.chipBlocks(results, logger: logger),
-                                 videoSize: videoSize)
+        // Menus, settings, maps and every other UI screen (addendum 2,
+        // 2026-12-01 00:19): the translation replaces the English in place.
+        // No side chips, no panel listing the same lines again.
+        readingPanel?.orderOut(nil)
+        let inputs = ReadingPanel.panelBlocks(results).map { block in
+            CoverPlates.Input(source: block.source,
+                              text: block.translation.trimmingCharacters(in: .whitespacesAndNewlines),
+                              bounds: block.bounds)
         }
+        let laid = CoverPlates.layout(inputs)
+        readingOverlay?.showPlates(laid.plates, videoSize: videoSize)
         var layoutFields = ReadingLayout.layoutFeatures(results.map(\.source))
-        layoutFields["kind"] = kind.rawValue
+        layoutFields["kind"] = "menu_cover"
         layoutFields["blocks"] = results.count
+        layoutFields["covered"] = laid.plates.count
+        layoutFields["skipped"] = laid.skipped.count
         logger.record("reading_layout", fields: layoutFields)
     }
 

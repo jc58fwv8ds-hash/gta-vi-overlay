@@ -340,7 +340,13 @@ enum ReadingLayout {
 /// (Vision-style, origin bottom-left), so the window and the recording
 /// draw the same plates.
 enum PhonePlates {
-    struct Plate: Equatable { let rect: CGRect; let text: String; let source: String }
+    /// `fontSize` is in the 1920 x 1080 reference space; 0 means the
+    /// standard plate size.
+    struct Plate: Equatable {
+        let rect: CGRect; let text: String; let source: String
+        var fontSize: CGFloat = 0
+        var opaque = false
+    }
     struct Input { let source: String; let text: String; let bounds: CGRect }
 
     static let reference = CGSize(width: 1920, height: 1080)
@@ -413,17 +419,27 @@ enum PhonePlates {
     /// Draws plates into the current (unflipped) context over `videoRect`.
     static func draw(_ plates: [Plate], in videoRect: CGRect, scale: Double = DisplaySettings.readingScale) {
         let factor = videoRect.height / reference.height
-        let attrs = attributes(fontSize: fontSize(scale: scale) * factor)
+        let standard = attributes(fontSize: fontSize(scale: scale) * factor)
         for plate in plates {
+            let attrs = plate.fontSize > 0 ? attributes(fontSize: plate.fontSize * factor) : standard
             let rect = CGRect(x: videoRect.minX + plate.rect.minX * videoRect.width,
                               y: videoRect.minY + plate.rect.minY * videoRect.height,
                               width: plate.rect.width * videoRect.width,
                               height: plate.rect.height * videoRect.height)
-            ReadingLayout.background.withAlphaComponent(0.93).setFill()
-            NSBezierPath(roundedRect: rect, xRadius: 6 * factor, yRadius: 6 * factor).fill()
-            NSAttributedString(string: plate.text, attributes: attrs)
-                .draw(with: rect.insetBy(dx: 8 * factor, dy: 8 * factor),
-                      options: [.usesLineFragmentOrigin, .usesFontLeading])
+            // A cover plate replaces the English: fully opaque.
+            ReadingLayout.background.withAlphaComponent(plate.opaque ? 1 : 0.93).setFill()
+            NSBezierPath(roundedRect: rect, xRadius: (plate.opaque ? 3 : 6) * factor,
+                         yRadius: (plate.opaque ? 3 : 6) * factor).fill()
+            let pad = (plate.opaque ? CoverPlates.pad : 8) * factor
+            let text = NSAttributedString(string: plate.text, attributes: attrs)
+            var box = rect.insetBy(dx: pad, dy: pad)
+            if plate.opaque {
+                // Vertically centred in the original's rectangle.
+                let used = ceil(text.boundingRect(with: NSSize(width: box.width, height: .greatestFiniteMagnitude),
+                                                  options: [.usesLineFragmentOrigin, .usesFontLeading]).height)
+                if used < box.height { box = NSRect(x: box.minX, y: box.minY + (box.height - used) / 2, width: box.width, height: used) }
+            }
+            text.draw(with: box, options: [.usesLineFragmentOrigin, .usesFontLeading])
         }
     }
 
@@ -437,5 +453,56 @@ enum PhonePlates {
         if line.contains("：") { return line }
         if let contact, bounds.midX < phone.midX - phone.width * 0.05 { return "\(contact)：\(line)" }
         return line
+    }
+}
+
+
+/// Menus, settings, maps and other UI screens (supervisor addendum 2
+/// 2026-12-01 00:19, the user's instruction after two photos): each
+/// block's translation REPLACES its English in place — a plate over the
+/// block's own rectangle, same position and width; no side chips, no
+/// panel repeating the lines. The type shrinks to fit the rectangle; a
+/// translation that does not fit at the floor size, or a plate that would
+/// overlap another, is not shown at all (never moved aside).
+enum CoverPlates {
+    static let pad: CGFloat = 3
+
+    struct Input { let source: String; let text: String; let bounds: CGRect }
+
+    static func layout(_ inputs: [Input], scale: Double = DisplaySettings.readingScale)
+        -> (plates: [PhonePlates.Plate], skipped: [Input]) {
+        let W = PhonePlates.reference.width, H = PhonePlates.reference.height
+        let largest = H * 0.026 * scale
+        let floor = H * 0.012 * scale
+        var plates: [PhonePlates.Plate] = []
+        var placed: [CGRect] = []
+        var skipped: [Input] = []
+        // Larger blocks first: they are the item text; scraps lose overlaps.
+        for input in inputs.sorted(by: { $0.bounds.width * $0.bounds.height > $1.bounds.width * $1.bounds.height }) {
+            let b = input.bounds
+            // The block plus a hair of margin, so the English is covered.
+            let exact = CGRect(x: b.minX * W, y: b.minY * H, width: b.width * W, height: b.height * H)
+            let padded = exact.insetBy(dx: -3, dy: -2)
+            guard let rect = [padded, exact].first(where: { r in !placed.contains { $0.intersects(r) } }) else {
+                skipped.append(input); continue
+            }
+            let sourceLines = max(1, input.source.components(separatedBy: "\n").count)
+            var size = min(largest, rect.height / CGFloat(sourceLines) * 0.82)
+            var fitted: CGFloat?
+            while size >= floor {
+                let measured = NSAttributedString(string: input.text, attributes: PhonePlates.attributes(fontSize: size))
+                    .boundingRect(with: NSSize(width: rect.width - pad * 2, height: .greatestFiniteMagnitude),
+                                  options: [.usesLineFragmentOrigin, .usesFontLeading])
+                if ceil(measured.height) + pad * 2 <= rect.height + 1 { fitted = size; break }
+                size -= 0.5
+            }
+            guard let fontSize = fitted else { skipped.append(input); continue }
+            placed.append(rect)
+            plates.append(PhonePlates.Plate(rect: CGRect(x: rect.minX / W, y: rect.minY / H,
+                                                         width: rect.width / W, height: rect.height / H),
+                                            text: input.text, source: input.source,
+                                            fontSize: fontSize, opaque: true))
+        }
+        return (plates, skipped)
     }
 }

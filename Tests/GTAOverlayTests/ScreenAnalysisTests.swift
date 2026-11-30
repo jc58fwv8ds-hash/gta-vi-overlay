@@ -167,4 +167,65 @@ final class ScreenAnalysisTests: XCTestCase {
         try XCTUnwrap(rep.representation(using: .png, properties: [:])).write(to: URL(fileURLWithPath: prefix + "-phone-plates.png"))
         print("PLATES \(laid.plates.count) overflow \(laid.overflow.count) phone \(phone)")
     }
+
+    /// Addendum 2 (2026-12-01 00:19): menus are covered in place.
+    func testCoverPlates() {
+        let items = [CoverPlates.Input(source: "SETTINGS", text: "設定", bounds: CGRect(x: 0.10, y: 0.60, width: 0.12, height: 0.04)),
+                     CoverPlates.Input(source: "PHOTO STUDIO", text: "フォトスタジオ", bounds: CGRect(x: 0.10, y: 0.55, width: 0.16, height: 0.04)),
+                     CoverPlates.Input(source: "Help", text: "ヘルプ", bounds: CGRect(x: 0.10, y: 0.50, width: 0.06, height: 0.04))]
+        let laid = CoverPlates.layout(items, scale: 1)
+        XCTAssertEqual(laid.plates.count, 3)
+        XCTAssertTrue(laid.skipped.isEmpty)
+        for (plate, item) in zip(laid.plates.sorted { $0.source < $1.source }, items.sorted { $0.source < $1.source }) {
+            // Over the block itself: it covers the English, at most a hair larger.
+            XCTAssertTrue(plate.rect.insetBy(dx: -0.0001, dy: -0.0001).contains(item.bounds))
+            XCTAssertLessThan(plate.rect.width - item.bounds.width, 0.005)
+            XCTAssertTrue(plate.opaque)
+        }
+        // Overlapping blocks: the second is not shown (never moved aside).
+        let overlap = CoverPlates.layout([
+            CoverPlates.Input(source: "A long menu item", text: "長いメニュー項目", bounds: CGRect(x: 0.1, y: 0.5, width: 0.2, height: 0.05)),
+            CoverPlates.Input(source: "x", text: "重なり", bounds: CGRect(x: 0.15, y: 0.51, width: 0.05, height: 0.02))], scale: 1)
+        XCTAssertEqual(overlap.plates.count, 1)
+        XCTAssertEqual(overlap.skipped.map(\.source), ["x"])
+        // Too long to fit at the floor size: not shown.
+        let tooLong = CoverPlates.layout([CoverPlates.Input(source: "OK", text: String(repeating: "とても長い訳文", count: 12),
+                                                            bounds: CGRect(x: 0.1, y: 0.5, width: 0.03, height: 0.02))], scale: 1)
+        XCTAssertTrue(tooLong.plates.isEmpty)
+        // The footer of controls is not read; real menu items are.
+        XCTAssertTrue(AppDelegate.isMostlyControlRow("PHOTO STUDIO • SELECT X BACK"))
+        XCTAssertTrue(AppDelegate.isReadingScrap("PHOTO STUDIO • SELECT X BACK"))
+        XCTAssertFalse(AppDelegate.isMostlyControlRow("PHOTO STUDIO"))
+        XCTAssertFalse(AppDelegate.isMostlyControlRow("STOW STASH BAG • TAKE AMMO PACK"))
+    }
+
+    /// Renders a made-up pause menu with its items covered (GTA_BURN_PNG).
+    func testRenderCoverPlates() throws {
+        guard let prefix = ProcessInfo.processInfo.environment["GTA_BURN_PNG"] else { throw XCTSkip("GTA_BURN_PNG not set") }
+        let w = 1920, h = 1080
+        let items: [(String, String, CGRect)] = [
+            ("MAP", "マップ", CGRect(x: 0.08, y: 0.70, width: 0.06, height: 0.035)),
+            ("BRIEF", "ブリーフ", CGRect(x: 0.08, y: 0.64, width: 0.075, height: 0.035)),
+            ("STATS", "統計", CGRect(x: 0.08, y: 0.58, width: 0.075, height: 0.035)),
+            ("SETTINGS", "設定", CGRect(x: 0.08, y: 0.52, width: 0.11, height: 0.035)),
+            ("PHOTO STUDIO", "フォトスタジオ", CGRect(x: 0.08, y: 0.46, width: 0.16, height: 0.035)),
+            ("Adjust the brightness until the logo is barely visible.",
+             "ロゴがかろうじて見える程度まで明るさを調整してください。", CGRect(x: 0.40, y: 0.30, width: 0.40, height: 0.06)),
+        ]
+        let inputs = items.map { CoverPlates.Input(source: $0.0, text: $0.1, bounds: $0.2) }
+        let laid = CoverPlates.layout(inputs, scale: 1)
+        let canvas = try XCTUnwrap(CaptureSource.renderCanvas(width: w, height: h) {
+            NSColor(calibratedRed: 0.12, green: 0.14, blue: 0.2, alpha: 1).setFill()
+            NSRect(x: 0, y: 0, width: w, height: h).fill()
+            for (english, _, r) in items {   // the "game" text underneath
+                let rect = NSRect(x: r.minX * Double(w), y: r.minY * Double(h), width: r.width * Double(w), height: r.height * Double(h))
+                (english as NSString).draw(with: rect, options: [.usesLineFragmentOrigin],
+                                           attributes: [.font: NSFont.systemFont(ofSize: 26, weight: .bold), .foregroundColor: NSColor.white])
+            }
+            PhonePlates.draw(laid.plates, in: CGRect(x: 0, y: 0, width: w, height: h), scale: 1)
+        })
+        try XCTUnwrap(NSBitmapImageRep(ciImage: canvas).representation(using: .png, properties: [:]))
+            .write(to: URL(fileURLWithPath: prefix + "-menu-cover.png"))
+        print("COVER \(laid.plates.count) skipped \(laid.skipped.count)")
+    }
 }
