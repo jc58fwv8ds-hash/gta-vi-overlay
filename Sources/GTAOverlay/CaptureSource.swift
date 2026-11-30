@@ -71,6 +71,9 @@ final class CaptureSource: NSObject, InputSource, AVCaptureVideoDataOutputSample
     /// The book view's translations while it is up (note 0227); burned
     /// into the right half of the frame, taking the panel's place.
     var bookProvider: (() -> [(translation: String, source: String)])?
+    /// Phone plates on screen (addendum 2026-12-01), burned in too.
+    var platesProvider: (() -> [PhonePlates.Plate])?
+    private var burnInPlatesCache: (key: String, image: CIImage, width: Int, height: Int)?
     private var burnInPanelCache: (key: String, image: CIImage, width: Int, height: Int)?
     /// Frames that carried a burned-in subtitle this
     /// recording. Written on the frame queue, reset when a
@@ -1049,9 +1052,10 @@ final class CaptureSource: NSObject, InputSource, AVCaptureVideoDataOutputSample
             let text = subtitleTextProvider?() ?? ""
             let book = bookProvider?() ?? []
             let panel = book.isEmpty ? (readingPanelProvider?() ?? []) : []
-            if !text.isEmpty || !panel.isEmpty || !book.isEmpty,
+            let plates = book.isEmpty ? (platesProvider?() ?? []) : []
+            if !text.isEmpty || !panel.isEmpty || !book.isEmpty || !plates.isEmpty,
                let burned = burnSubtitle(text: text, panel: book.isEmpty ? panel : book,
-                                         book: !book.isEmpty, into: sampleBuffer) {
+                                         book: !book.isEmpty, plates: plates, into: sampleBuffer) {
                 videoSample = burned
                 noteBurnedFrame(subtitle: !text.isEmpty, panel: book.isEmpty && !panel.isEmpty,
                                 book: !book.isEmpty)
@@ -1438,6 +1442,7 @@ final class CaptureSource: NSObject, InputSource, AVCaptureVideoDataOutputSample
     private func burnSubtitle(text: String,
                               panel: [(translation: String, source: String)] = [],
                               book: Bool = false,
+                              plates: [PhonePlates.Plate] = [],
                               into sample: CMSampleBuffer) -> CMSampleBuffer? {
         guard let source = CMSampleBufferGetImageBuffer(sample) else { return nil }
         let width = CVPixelBufferGetWidth(source)
@@ -1458,6 +1463,20 @@ final class CaptureSource: NSObject, InputSource, AVCaptureVideoDataOutputSample
                 burnInPanelCache = (key, rendered, width, height)
             }
             composed = panelImage.composited(over: composed)
+        }
+        if !plates.isEmpty {
+            let key = "\(DisplaySettings.readingScale)\u{4}" + plates.map { "\($0.rect)\u{1}\($0.text)" }.joined(separator: "\u{2}")
+            let image: CIImage
+            if let cache = burnInPlatesCache, cache.key == key, cache.width == width, cache.height == height {
+                image = cache.image
+            } else {
+                guard let rendered = Self.renderCanvas(width: width, height: height, draw: {
+                    PhonePlates.draw(plates, in: CGRect(x: 0, y: 0, width: width, height: height))
+                }) else { return nil }
+                image = rendered
+                burnInPlatesCache = (key, rendered, width, height)
+            }
+            composed = image.composited(over: composed)
         }
         if !text.isEmpty {
             let plate: CIImage

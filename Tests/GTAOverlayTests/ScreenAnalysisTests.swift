@@ -19,10 +19,14 @@ final class ScreenAnalysisTests: XCTestCase {
         var band = [Bool](repeating: false, count: w * h)
         for y in 10..<40 { for x in 0..<96 { band[y * w + x] = true } }
         XCTAssertNil(ScreenAnalysis.phoneRect(bright: band, width: w, height: h))
-        // Cut by the frame edge (no bezel below): not taken.
+        // Note 2352 P0-2: a phone held low may leave the bottom of the
+        // picture (taken); one cut at the top (no bezel above) is not.
         var cut = [Bool](repeating: false, count: w * h)
         for y in 20..<54 { for x in 40..<60 { cut[y * w + x] = true } }
-        XCTAssertNil(ScreenAnalysis.phoneRect(bright: cut, width: w, height: h))
+        XCTAssertNotNil(ScreenAnalysis.phoneRect(bright: cut, width: w, height: h))
+        var top = [Bool](repeating: false, count: w * h)
+        for y in 0..<30 { for x in 40..<60 { top[y * w + x] = true } }
+        XCTAssertNil(ScreenAnalysis.phoneRect(bright: top, width: w, height: h))
     }
 
     func testPurple() {
@@ -42,6 +46,7 @@ final class ScreenAnalysisTests: XCTestCase {
         let ruled = AppDelegate.applyScreenRules(blocks, analysis: .init(purple: false, phoneRect: phone))
         XCTAssertTrue(ruled.phone)
         XCTAssertEqual(ruled.blocks.count, 2)
+        XCTAssertNotNil(ruled.phoneRect)
         let store = [ScreenOCR.Block(text: "PlayStation Store", bounds: .zero),
                      ScreenOCR.Block(text: "PSS * Extra", bounds: .zero),
                      ScreenOCR.Block(text: "Lkx Qz", bounds: .zero),
@@ -84,5 +89,82 @@ final class ScreenAnalysisTests: XCTestCase {
                 }
             }
         }
+    }
+
+    /// Note 2352 P0-2 / addendum 2026-12-01: the phone from its text, its
+    /// blocks made ready, and plates on its screen.
+    func testPhoneTextCuesBlocksAndPlates() {
+        // The 14:46 Cal conversation, as the OCR gave it.
+        let blocks = [
+            ScreenOCR.Block(text: "Casa De Duval", bounds: CGRect(x: 0.40, y: 0.86, width: 0.12, height: 0.03)),
+            ScreenOCR.Block(text: "Beers in your fridge and me", bounds: CGRect(x: 0.38, y: 0.70, width: 0.18, height: 0.03)),
+            ScreenOCR.Block(text: "in your pad.", bounds: CGRect(x: 0.38, y: 0.665, width: 0.08, height: 0.03)),
+            ScreenOCR.Block(text: "Don't clog the toilet", bounds: CGRect(x: 0.45, y: 0.55, width: 0.14, height: 0.03)),
+            ScreenOCR.Block(text: "SCROLL B", bounds: CGRect(x: 0.90, y: 0.10, width: 0.05, height: 0.02)),
+            ScreenOCR.Block(text: "SEND ×", bounds: CGRect(x: 0.90, y: 0.07, width: 0.05, height: 0.02)),
+            ScreenOCR.Block(text: "BACK O", bounds: CGRect(x: 0.90, y: 0.04, width: 0.05, height: 0.02)),
+        ]
+        XCTAssertTrue(PhoneCues.isPhone(blocks))
+        let ruled = AppDelegate.applyScreenRules(blocks, analysis: .init(purple: false, phoneRect: nil))
+        XCTAssertTrue(ruled.phone)
+        let rect = try! XCTUnwrap(ruled.phoneRect)
+        XCTAssertLessThan(rect.width, 0.45)
+        // Control row gone; the bubble cut in two is one block again.
+        XCTAssertFalse(ruled.blocks.contains { $0.text.contains("SEND") })
+        XCTAssertTrue(ruled.blocks.contains { $0.text == "Beers in your fridge and me\nin your pad." })
+        // A list block holding the next person's name is split there.
+        let split = AppDelegate.phoneBlocks([ScreenOCR.Block(text: "Donnie\nGo get em\nKenton\nWork for you",
+                                                             bounds: CGRect(x: 0.4, y: 0.5, width: 0.2, height: 0.12))])
+        XCTAssertEqual(split.map(\.text), ["Donnie\nGo get em", "Kenton\nWork for you"])
+        // Plates: below the bubble when free, inside the phone, in order.
+        let phone = CGRect(x: 0.36, y: 0.15, width: 0.26, height: 0.75)
+        let inputs = [PhonePlates.Input(source: "a", text: "カル：冷蔵庫にビールがあるぞ。",
+                                        bounds: CGRect(x: 0.38, y: 0.70, width: 0.18, height: 0.05)),
+                      PhonePlates.Input(source: "b", text: "トイレを詰まらせるなよ。",
+                                        bounds: CGRect(x: 0.45, y: 0.45, width: 0.14, height: 0.04))]
+        let laid = PhonePlates.layout(inputs, phone: phone, scale: 1)
+        XCTAssertEqual(laid.plates.count, 2)
+        XCTAssertTrue(laid.overflow.isEmpty)
+        for plate in laid.plates { XCTAssertTrue(phone.contains(plate.rect)) }
+        XCTAssertLessThanOrEqual(laid.plates[0].rect.maxY, 0.70)   // right below its bubble
+        XCTAssertFalse(laid.plates[0].rect.intersects(laid.plates[1].rect))
+        // A bubble with no room at all overflows to the panel.
+        let crowded = (0..<12).map { i in
+            PhonePlates.Input(source: "\(i)", text: String(repeating: "長い訳文です。", count: 6),
+                              bounds: CGRect(x: 0.38, y: 0.85 - Double(i) * 0.06, width: 0.2, height: 0.05))
+        }
+        XCTAssertFalse(PhonePlates.layout(crowded, phone: phone, scale: 1).overflow.isEmpty)
+        // Speaker: the contact on the left, the player (right) without a name.
+        XCTAssertEqual(PhonePlates.plateText(source: "Beers", translation: "ビール", bounds: CGRect(x: 0.38, y: 0.5, width: 0.1, height: 0.03),
+                                             phone: phone, contact: "カル"), "カル：ビール")
+        XCTAssertEqual(PhonePlates.plateText(source: "Ok", translation: "了解", bounds: CGRect(x: 0.52, y: 0.5, width: 0.08, height: 0.03),
+                                             phone: phone, contact: "カル"), "了解")
+    }
+
+    /// Renders plates over the reference phone shot (GTA_BURN_PNG prefix).
+    func testRenderPhonePlates() throws {
+        guard let prefix = ProcessInfo.processInfo.environment["GTA_BURN_PNG"] else { throw XCTSkip("GTA_BURN_PNG not set") }
+        let ref = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+            .deletingLastPathComponent().appendingPathComponent("docs/ref-misuzu-phone-messages.jpg")
+        let image = try XCTUnwrap(NSImage(contentsOf: ref)?.cgImage(forProposedRect: nil, context: nil, hints: nil)?
+            .cropping(to: CGRect(x: 0, y: 948, width: 1179, height: 662)))
+        let phone = try XCTUnwrap(ScreenAnalysis.analyze(image).phoneRect)
+        // Bubble positions read off the shot (normalized, origin bottom-left).
+        let inputs = [
+            PhonePlates.Input(source: "1", text: "シャーリー：お隣さん？パーティーでもしてるの？", bounds: CGRect(x: 0.43, y: 0.70, width: 0.15, height: 0.05)),
+            PhonePlates.Input(source: "2", text: "ごめん、シャーリー。静かにするよ。", bounds: CGRect(x: 0.45, y: 0.61, width: 0.13, height: 0.05)),
+            PhonePlates.Input(source: "3", text: "シャーリー：じゃあパーティーなのね？寄ってもいい？", bounds: CGRect(x: 0.42, y: 0.43, width: 0.15, height: 0.14)),
+            PhonePlates.Input(source: "4", text: "いや、友達のカルとゲームしてるだけ。", bounds: CGRect(x: 0.45, y: 0.30, width: 0.13, height: 0.06)),
+            PhonePlates.Input(source: "5", text: "シャーリー：あら素敵。ちょっと年じゃない？", bounds: CGRect(x: 0.42, y: 0.17, width: 0.15, height: 0.07)),
+        ]
+        let laid = PhonePlates.layout(inputs, phone: phone, scale: 1)
+        let w = 1920, h = 1080
+        let canvas = try XCTUnwrap(CaptureSource.renderCanvas(width: w, height: h) {
+            NSGraphicsContext.current?.cgContext.draw(image, in: CGRect(x: 0, y: 0, width: w, height: h))
+            PhonePlates.draw(laid.plates, in: CGRect(x: 0, y: 0, width: w, height: h), scale: 1)
+        })
+        let rep = NSBitmapImageRep(ciImage: canvas)
+        try XCTUnwrap(rep.representation(using: .png, properties: [:])).write(to: URL(fileURLWithPath: prefix + "-phone-plates.png"))
+        print("PLATES \(laid.plates.count) overflow \(laid.overflow.count) phone \(phone)")
     }
 }

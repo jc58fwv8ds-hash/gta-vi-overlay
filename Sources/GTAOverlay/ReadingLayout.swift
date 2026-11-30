@@ -329,3 +329,113 @@ enum ReadingLayout {
         cg.restoreGState()
     }
 }
+
+/// Translations laid over the in-game phone (supervisor addendum
+/// 2026-12-01 00:00, the user's decision: on the phone, not in the side
+/// panel). Each message's translation is a plate right below its bubble,
+/// or, when that spot is taken, over the bubble itself; always inside the
+/// phone's screen. A known speaker leads the plate (「カル：…」). What does
+/// not fit goes to the side panel instead — never both.
+/// Computed in a 1920 x 1080 reference space and returned normalized
+/// (Vision-style, origin bottom-left), so the window and the recording
+/// draw the same plates.
+enum PhonePlates {
+    struct Plate: Equatable { let rect: CGRect; let text: String; let source: String }
+    struct Input { let source: String; let text: String; let bounds: CGRect }
+
+    static let reference = CGSize(width: 1920, height: 1080)
+
+    static func fontSize(scale: Double = DisplaySettings.readingScale) -> CGFloat {
+        reference.height * 0.021 * scale
+    }
+
+    static func attributes(fontSize: CGFloat) -> [NSAttributedString.Key: Any] {
+        let style = NSMutableParagraphStyle()
+        style.lineBreakMode = .byWordWrapping
+        return [.font: NSFont.systemFont(ofSize: fontSize, weight: .semibold),
+                .foregroundColor: NSColor.white, .paragraphStyle: style]
+    }
+
+    /// Plates and the inputs that found no place.
+    static func layout(_ inputs: [Input], phone: CGRect, scale: Double = DisplaySettings.readingScale)
+        -> (plates: [Plate], overflow: [Input]) {
+        let W = reference.width, H = reference.height
+        var phonePx = CGRect(x: phone.minX * W, y: phone.minY * H, width: phone.width * W, height: phone.height * H)
+        // The detected area can include the phone's body and bezel (and,
+        // tilted, some background beside it); the plates keep to the column
+        // the messages themselves stand in, a little wider.
+        if let first = inputs.first {
+            let union = inputs.dropFirst().reduce(first.bounds) { $0.union($1.bounds) }
+            let left = max(phonePx.minX, union.minX * W - phonePx.width * 0.04)
+            let right = min(phonePx.maxX, union.maxX * W + phonePx.width * 0.04)
+            if right - left >= phonePx.width * 0.5 {
+                phonePx = CGRect(x: left, y: phonePx.minY, width: right - left, height: phonePx.height)
+            }
+        }
+        let margin = max(6, phonePx.width * 0.02)
+        let pad: CGFloat = 8
+        let width = phonePx.width - margin * 2
+        let font = fontSize(scale: scale)
+        let attrs = attributes(fontSize: font)
+        let px: (CGRect) -> CGRect = { CGRect(x: $0.minX * W, y: $0.minY * H, width: $0.width * W, height: $0.height * H) }
+        let ordered = inputs.sorted { $0.bounds.maxY > $1.bounds.maxY }
+        let bubbles = ordered.map { px($0.bounds) }
+        var placed: [CGRect] = []
+        var plates: [Plate] = []
+        var overflow: [Input] = []
+        let inner = phonePx.insetBy(dx: margin * 0.5, dy: margin * 0.5)
+        for (index, input) in ordered.enumerated() {
+            let measured = NSAttributedString(string: input.text, attributes: attrs).boundingRect(
+                with: NSSize(width: width - pad * 2, height: .greatestFiniteMagnitude),
+                options: [.usesLineFragmentOrigin, .usesFontLeading])
+            let height = ceil(measured.height) + pad * 2
+            let bubble = bubbles[index]
+            let others = bubbles.enumerated().filter { $0.offset != index }.map(\.element)
+            func free(_ rect: CGRect, allowOwn: Bool) -> Bool {
+                guard inner.contains(rect) else { return false }
+                if placed.contains(where: { $0.intersects(rect) }) { return false }
+                if others.contains(where: { $0.insetBy(dx: 2, dy: 2).intersects(rect) }) { return false }
+                return allowOwn || !bubble.intersects(rect)
+            }
+            let below = CGRect(x: phonePx.minX + margin, y: bubble.minY - 4 - height, width: width, height: height)
+            let cover = CGRect(x: phonePx.minX + margin, y: bubble.maxY - height, width: width, height: height)
+            guard let chosen = [below, cover].first(where: { free($0, allowOwn: $0 == cover) }) else {
+                overflow.append(input); continue
+            }
+            placed.append(chosen)
+            plates.append(Plate(rect: CGRect(x: chosen.minX / W, y: chosen.minY / H,
+                                             width: chosen.width / W, height: chosen.height / H),
+                                text: input.text, source: input.source))
+        }
+        return (plates, overflow)
+    }
+
+    /// Draws plates into the current (unflipped) context over `videoRect`.
+    static func draw(_ plates: [Plate], in videoRect: CGRect, scale: Double = DisplaySettings.readingScale) {
+        let factor = videoRect.height / reference.height
+        let attrs = attributes(fontSize: fontSize(scale: scale) * factor)
+        for plate in plates {
+            let rect = CGRect(x: videoRect.minX + plate.rect.minX * videoRect.width,
+                              y: videoRect.minY + plate.rect.minY * videoRect.height,
+                              width: plate.rect.width * videoRect.width,
+                              height: plate.rect.height * videoRect.height)
+            ReadingLayout.background.withAlphaComponent(0.93).setFill()
+            NSBezierPath(roundedRect: rect, xRadius: 6 * factor, yRadius: 6 * factor).fill()
+            NSAttributedString(string: plate.text, attributes: attrs)
+                .draw(with: rect.insetBy(dx: 8 * factor, dy: 8 * factor),
+                      options: [.usesLineFragmentOrigin, .usesFontLeading])
+        }
+    }
+
+    /// "名前：訳文" when the speaker is known: a list row whose first line is
+    /// a name, or, in a conversation, a bubble on the left (the other
+    /// person) under the contact's name heading. The player's own bubbles
+    /// (right side) carry no name.
+    static func plateText(source: String, translation: String, bounds: CGRect, phone: CGRect,
+                          contact: String?) -> String {
+        let line = ReadingLayout.panelLine(source: source, translation: translation)
+        if line.contains("：") { return line }
+        if let contact, bounds.midX < phone.midX - phone.width * 0.05 { return "\(contact)：\(line)" }
+        return line
+    }
+}

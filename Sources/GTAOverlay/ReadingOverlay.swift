@@ -32,8 +32,40 @@ final class ReadingOverlayWindow: NSPanel {
     /// them (the instruction chips only carried their own candidates, so
     /// a prompt chip could be drawn over other English on screen —
     /// note 0108). Defaults to the blocks being shown.
+    // Phone plates (addendum 2026-12-01) mirrored for the recorder.
+    private static let platesLock = NSLock()
+    private static var mirroredPlates: [PhonePlates.Plate] = []
+    static func platesForRecording() -> [PhonePlates.Plate] {
+        platesLock.lock(); defer { platesLock.unlock() }
+        return mirroredPlates
+    }
+    private static func setPlates(_ plates: [PhonePlates.Plate]) {
+        platesLock.lock(); mirroredPlates = plates; platesLock.unlock()
+    }
+
+    static func isNearForTest(_ chip: NSRect, _ block: NSRect, _ video: NSRect) -> Bool {
+        ReadingLabelsView.isNear(chip, block, video)
+    }
+
+    /// Translations over the phone screen; replaces any chips.
+    func showPlates(_ plates: [PhonePlates.Plate], videoSize: CGSize) {
+        labelsView.items = []
+        labelsView.plates = plates
+        labelsView.videoSize = videoSize
+        labelsView.needsDisplay = true
+        Self.setPlates(plates)
+        orderFrontRegardless()
+    }
+
+    override func orderOut(_ sender: Any?) {
+        super.orderOut(sender)
+        Self.setPlates([])
+    }
+
     func show(blocks: [(source: String, translation: String, bounds: CGRect)],
               videoSize: CGSize, obstacles: [CGRect]? = nil) {
+        labelsView.plates = []
+        Self.setPlates([])
         labelsView.items = blocks.compactMap { block in
             let translation = block.translation.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !translation.isEmpty, translation != block.source else { return nil }
@@ -59,7 +91,7 @@ final class ReadingOverlayWindow: NSPanel {
     }
 }
 
-private final class ReadingLabelsView: NSView {
+final class ReadingLabelsView: NSView {
     var items: [(bounds: CGRect, translation: String, source: String)] = []
     /// P1 (placement research 2026-11-28, adopted 21:5x): where each
     /// chip was last drawn, in video-normalized coordinates, keyed by
@@ -86,13 +118,26 @@ private final class ReadingLabelsView: NSView {
         guard let last = trimmed.last else { return false }
         return words >= 5 && ".!?…".contains(last)
     }
+    /// A chip touches its source text: at most 1.5 % of the picture's
+    /// width (and 8 pt) away (note 2352 P0-4).
+    static func isNear(_ chip: NSRect, _ block: NSRect, _ video: NSRect) -> Bool {
+        let dx = max(0, max(block.minX - chip.maxX, chip.minX - block.maxX))
+        let dy = max(0, max(block.minY - chip.maxY, chip.minY - block.maxY))
+        return max(dx, dy) <= max(8, video.width * 0.015)
+    }
+
     /// Bounds of every OCR block on the screen, translated or not:
     /// chips must not cover any of this text.
     var obstacleBounds: [CGRect] = []
     var videoSize = CGSize(width: 16, height: 9)
+    var plates: [PhonePlates.Plate] = []
     override var isFlipped: Bool { false }
 
     override func draw(_ dirtyRect: NSRect) {
+        if !plates.isEmpty {
+            PhonePlates.draw(plates, in: AVMakeRect(aspectRatio: videoSize, insideRect: bounds))
+            return
+        }
         guard !items.isEmpty else { return }
         let videoRect = AVMakeRect(aspectRatio: videoSize, insideRect: bounds)
         guard videoRect.width > 0, videoRect.height > 0 else { return }
@@ -174,7 +219,7 @@ private final class ReadingLabelsView: NSView {
                                   y: videoRect.minY + previous.rect.minY * videoRect.height,
                                   width: previous.rect.width * videoRect.width,
                                   height: previous.rect.height * videoRect.height)
-                if videoRect.contains(rect), overlapArea(rect) <= 0 {
+                if videoRect.contains(rect), overlapArea(rect) <= 0, Self.isNear(rect, blockRect, videoRect) {
                     chosen = rect
                     chosenWrapWidth = previous.wrap * videoRect.width
                 }
@@ -200,7 +245,13 @@ private final class ReadingLabelsView: NSView {
                                         videoRect.maxX - chip.width - 2)
                     rect.origin.y = min(max(rect.origin.y, videoRect.minY + 2),
                                         videoRect.maxY - chip.height - 2)
-                    if overlapArea(rect) <= 0 {
+                    // Note 2352 P0-4: a chip pushed back into the frame by
+                    // more than a few points is no longer beside its text
+                    // (the photos showed chips far from their lines); it is
+                    // not drawn, and the panel lists the line.
+                    let shift = hypot(rect.origin.x - candidate.x, rect.origin.y - candidate.y)
+                    if shift > 6 { continue }
+                    if overlapArea(rect) <= 0, Self.isNear(rect, blockRect, videoRect) {
                         chosen = rect
                         chosenWrapWidth = wrapWidth
                         break

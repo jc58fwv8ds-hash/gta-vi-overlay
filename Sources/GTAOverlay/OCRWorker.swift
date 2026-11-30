@@ -356,6 +356,8 @@ final class OCRWorkerClient {
         process.standardError = FileHandle.nullDevice
         do { try process.run() } catch { throw ClientError.launchFailed(error.localizedDescription) }
         self.process = process
+        servedSinceLaunch = 0
+        recognizedSinceLaunch = false
         toWorker = input.fileHandleForWriting
         let writeFD = input.fileHandleForWriting.fileDescriptor
         _ = fcntl(writeFD, F_SETFL, fcntl(writeFD, F_GETFL) | O_NONBLOCK)
@@ -365,8 +367,19 @@ final class OCRWorkerClient {
 
     /// Sends one request and waits for its reply, killing the worker
     /// if the deadline passes. Blocks the calling thread.
-    func send(op: OCRWorkerWire.Op, image: CGImage?, timeout: TimeInterval) throws -> [String: Any] {
+    /// A fresh worker's first request loads Vision's models and takes
+    /// longer than a warm one (note 2352 P1-10: the screen worker's first
+    /// recognize ran past its 8 s deadline five times in a row at start-up,
+    /// every replacement was cold again, the budget ran out and reading
+    /// was dead for a minute). The first request after a launch gets this
+    /// much time at least.
+    static var firstRequestTimeout: TimeInterval = 45
+    private var servedSinceLaunch = 0
+    private var recognizedSinceLaunch = false
+
+    func send(op: OCRWorkerWire.Op, image: CGImage?, timeout requested: TimeInterval) throws -> [String: Any] {
         lock.lock(); defer { lock.unlock() }
+        var timeout = requested
         if process?.isRunning != true {
             if process != nil { noteReplacementLocked("died") }
             killLocked()
@@ -380,6 +393,9 @@ final class OCRWorkerClient {
             }
             try launchLocked()
         }
+        // Only a recognize loads Vision's models; pings and test hangs keep
+        // their own deadlines.
+        if op == .recognize, !recognizedSinceLaunch { timeout = max(timeout, Self.firstRequestTimeout) }
         nextID &+= 1
         let id = nextID
         var frame = Data(OCRWorkerWire.requestMagic)
@@ -401,12 +417,15 @@ final class OCRWorkerClient {
         OCRWorkerWire.appendU32(UInt32(payload.count), to: &frame)
         frame.append(name)
         frame.append(payload)
-        // One deadline covers sending the request and getting the reply.
+        // The request write keeps the caller's deadline (a frozen worker
+        // must still fail fast); only the wait for a first recognize's
+        // reply is extended (note 2352 P1-10).
+        let writeDeadline = CFAbsoluteTimeGetCurrent() + requested
         let deadline = CFAbsoluteTimeGetCurrent() + timeout
         guard let toWorker else { throw ClientError.workerDied }
-        guard OCRWorkerWire.writeAll(toWorker.fileDescriptor, frame, deadline: deadline) else {
+        guard OCRWorkerWire.writeAll(toWorker.fileDescriptor, frame, deadline: writeDeadline) else {
             // poll()'s millisecond rounding can return a hair early.
-            let timedOut = CFAbsoluteTimeGetCurrent() >= deadline - 0.01
+            let timedOut = CFAbsoluteTimeGetCurrent() >= writeDeadline - 0.01
             noteReplacementLocked(timedOut ? "write_timeout" : "write_failed"); killLocked()
             throw timedOut ? ClientError.timeout : ClientError.workerDied
         }
@@ -429,6 +448,8 @@ final class OCRWorkerClient {
             noteReplacementLocked("bad_reply"); killLocked()
             throw ClientError.badReply
         }
+        servedSinceLaunch += 1
+        if op == .recognize { recognizedSinceLaunch = true }
         return reply
     }
 }
@@ -657,6 +678,31 @@ final class ScreenOCRService {
         default:
             throw OCRWorkerClient.ClientError.badReply
         }
+    }
+
+    /// Launches the screen worker and has it read one blank frame off
+    /// the frame path, so the first real scan finds Vision loaded (note
+    /// 2352 P1-10). Called when an input starts.
+    func prewarm() {
+        guard let worker = workerClient() else { return }
+        DispatchQueue.global(qos: .utility).async { [weak self] in
+            let started = Date()
+            var ok = false
+            if let blank = Self.blankFrame() {
+                ok = (try? worker.send(op: .recognize, image: blank, timeout: 60)) != nil
+            }
+            self?.onDiagnostic?("ocr_worker_prewarmed", ["kind": "screen", "ok": ok,
+                                                         "ms": Int(Date().timeIntervalSince(started) * 1000)])
+        }
+    }
+
+    private static func blankFrame() -> CGImage? {
+        guard let context = CGContext(data: nil, width: 640, height: 360, bitsPerComponent: 8, bytesPerRow: 0,
+                                      space: CGColorSpaceCreateDeviceRGB(),
+                                      bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return nil }
+        context.setFillColor(CGColor(gray: 0.2, alpha: 1))
+        context.fill(CGRect(x: 0, y: 0, width: 640, height: 360))
+        return context.makeImage()
     }
 
     func terminate() {

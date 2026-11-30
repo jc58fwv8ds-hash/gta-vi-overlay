@@ -353,9 +353,9 @@ final class ReadingCleanupTests: XCTestCase {
         let data = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
             .deletingLastPathComponent().appendingPathComponent("data")
         let pairs = PlamoTranslator.loadFewShot(from: data.appendingPathComponent("fewshot.json"))
-        XCTAssertEqual(pairs.count, 116)
+        XCTAssertEqual(pairs.count, 120)   // 58 pairs at 1025, +2 at 2352 P1-9
         XCTAssertEqual(pairs.first?["content"], "Manager: Please, no... don't do this to me!")
-        XCTAssertEqual(pairs.last?["content"], "やっちまえ！")
+        XCTAssertEqual(pairs.last?["content"], "よう、ジェイソン！調子はどうだ？")
         // The synced copy the app reads is the same file.
         XCTAssertEqual(PlamoTranslator.fewShotExamples, pairs)
 
@@ -434,5 +434,56 @@ final class ReadingCleanupTests: XCTestCase {
         XCTAssertTrue(translator.conditionalSlang(in: "W L OG").isEmpty)
         // Ordinary text is left alone.
         XCTAssertEqual(translator.normalizeSlang("The baddie is in the house."), "The baddie is in the house.")
+    }
+
+    /// Note 2352: control window, prompts, prices, scraps, controls, chips.
+    func testNote2352Rules() {
+        // P0-1: a saved frame taller than the screen is brought inside it.
+        let visible = NSRect(x: 0, y: 25, width: 1440, height: 875)
+        let f = AppDelegate.clampedFrame(NSRect(x: 100, y: -200, width: 520, height: 1400), to: visible)
+        XCTAssertTrue(visible.contains(f))
+        XCTAssertEqual(f.height, 875)
+        // P0-6: button prompts anywhere; navigation is not a prompt.
+        XCTAssertEqual(AppDelegate.buttonPromptAction("A CLOSE", standalone: true), "CLOSE")
+        XCTAssertEqual(AppDelegate.buttonPromptAction("□ STOW BAG", standalone: false), "STOW BAG")
+        XCTAssertEqual(AppDelegate.buttonPromptAction("STOW BAG", standalone: true), "STOW BAG")
+        XCTAssertNil(AppDelegate.buttonPromptAction("SEND ×", standalone: true))
+        XCTAssertNil(AppDelegate.buttonPromptAction("SCROLL B", standalone: true))
+        XCTAssertNil(AppDelegate.buttonPromptAction("Close the door now please", standalone: true))
+        XCTAssertNil(AppDelegate.buttonPromptAction("TAKE STASH BAG ($8,240) AND MORE", standalone: false))
+        // P1-9: priced labels, demand, lockup.
+        XCTAssertEqual(AppDelegate.lookupTermForTest("STOW STASH BAG ($1,280)"), "スタッシュバッグをしまう ($1,280)")
+        XCTAssertEqual(AppDelegate.lookupTermForTest("TAKE STASH BAG ($8,240)"), "スタッシュバッグを取る ($8,240)")
+        XCTAssertEqual(AppDelegate.lookupTermForTest("$1,280 VERY LOW"), "$1,280 需要：非常に低い")
+        XCTAssertEqual(AppDelegate.lookupTermForTest("VERY LOW"), "需要：非常に低い")
+        XCTAssertEqual(AppDelegate.lookupTermForTest("Brian's lockup"), "ブライアンの保管庫")
+        XCTAssertTrue(PlamoTranslator.fewShotExamples.contains { $0["content"] == "よう、ジェイソン！調子はどうだ？" })
+        // P1-7: scraps out, real lines in.
+        XCTAssertTrue(AppDelegate.isReadingScrap("my rum i..."))
+        XCTAssertTrue(AppDelegate.isReadingScrap("Cal up the kusty wnen sne's out."))
+        XCTAssertTrue(AppDelegate.isReadingScrap("( lai) 123 km"))
+        XCTAssertTrue(AppDelegate.isReadingScrap("cottoniou"))
+        XCTAssertFalse(AppDelegate.isReadingScrap("Don't clog the toilet"))
+        XCTAssertFalse(AppDelegate.isReadingScrap("We finna slide on them tonight"))
+        XCTAssertFalse(AppDelegate.isReadingScrap("I know her name bro! Yo, is just reading about it! Leonida Governor...", phone: true))
+        XCTAssertTrue(AppDelegate.isReadingScrap("I know her name bro! Yo, is just reading about it! Leonida Governor..."))
+        XCTAssertTrue(AppDelegate.isCutPreviewLine("my rum i..."))
+        XCTAssertFalse(AppDelegate.isCutPreviewLine("Jason: Not goin'... anywhere..."))
+        // P1-8: controls are not read.
+        XCTAssertTrue(AppDelegate.isControlLabelBlock("SCROLL B"))
+        XCTAssertTrue(AppDelegate.isControlLabelBlock("SEND ×\nBACK O"))
+        XCTAssertTrue(AppDelegate.isControlLabelBlock("SET DESTINATION ×"))
+        XCTAssertFalse(AppDelegate.isControlLabelBlock("New messages"))
+        let readable = AppDelegate.readableBlocks([
+            ScreenOCR.Block(text: "SCROLL B", bounds: CGRect(x: 0.9, y: 0.1, width: 0.05, height: 0.02)),
+            ScreenOCR.Block(text: "Don't clog the toilet", bounds: CGRect(x: 0.4, y: 0.5, width: 0.1, height: 0.02)),
+            ScreenOCR.Block(text: "Edge cut line", bounds: CGRect(x: 0.0, y: 0.5, width: 0.1, height: 0.02))])
+        XCTAssertEqual(readable.map(\.text), ["Don't clog the toilet"])
+        // P0-3: a screen that only grew is the same screen.
+        XCTAssertEqual(AppDelegate.containment(["a", "b", "c"], in: ["a", "b", "c", "d", "e"]), 1)
+        // P0-4: a chip must touch its text.
+        let video = NSRect(x: 0, y: 0, width: 1600, height: 900)
+        XCTAssertTrue(ReadingOverlayWindow.isNearForTest(NSRect(x: 106, y: 100, width: 50, height: 20), NSRect(x: 0, y: 100, width: 100, height: 20), video))
+        XCTAssertFalse(ReadingOverlayWindow.isNearForTest(NSRect(x: 600, y: 100, width: 50, height: 20), NSRect(x: 0, y: 100, width: 100, height: 20), video))
     }
 }

@@ -46,7 +46,9 @@ enum ScreenAnalysis {
                 purpleCount += 1
             }
             let luminance = 0.2126 * r + 0.7152 * g + 0.0722 * b
-            bright[i] = luminance > 0.68
+            // 0.6, was 0.68 (note 2352 P0-2: the phone was found once in a
+            // whole session; tinted bubbles and the screen glow sit lower).
+            bright[i] = luminance > 0.6
         }
         let purple = Double(purpleCount) / Double(width * height) >= 0.45
         return Result(purple: purple, phoneRect: phoneRect(bright: bright, width: width, height: height))
@@ -56,7 +58,7 @@ enum ScreenAnalysis {
     /// upright: portrait (width/height 0.35-0.75), at least 40 % of the
     /// frame's height, at most 45 % of its width, mostly filled, and with
     /// darker frame (speaker / microphone bezel) above and below it inside
-    /// the picture.
+    /// the picture (above it; below, the phone may leave the frame).
     static func phoneRect(bright: [Bool], width: Int, height: Int) -> CGRect? {
         var label = [Int](repeating: -1, count: width * height)
         var best: (count: Int, minX: Int, minY: Int, maxX: Int, maxY: Int)?
@@ -81,13 +83,54 @@ enum ScreenAnalysis {
         guard let b = best else { return nil }
         let w = b.maxX - b.minX + 1, h = b.maxY - b.minY + 1
         let aspect = Double(w) / Double(h)
-        guard Double(h) >= Double(height) * 0.4, Double(w) <= Double(width) * 0.45,
-              (0.35...0.75).contains(aspect),
-              Double(b.count) / Double(w * h) >= 0.5,
-              b.minY >= 1, b.maxY <= height - 2 else { return nil }
+        // Relaxed (note 2352 P0-2): 35 % of the height, aspect 0.3-0.8,
+        // 45 % filled; the bezel must show above the screen, while the
+        // phone may run off the bottom of the picture (held low).
+        guard Double(h) >= Double(height) * 0.35, Double(w) <= Double(width) * 0.45,
+              (0.3...0.8).contains(aspect),
+              Double(b.count) / Double(w * h) >= 0.45,
+              b.minY >= 1 else { return nil }
         return CGRect(x: Double(b.minX) / Double(width),
                       y: 1 - Double(b.maxY + 1) / Double(height),
                       width: Double(w) / Double(width),
                       height: Double(h) / Double(height))
+    }
+}
+
+/// Text cues of the in-game phone (note 2352 P0-2): the image test alone
+/// found the phone once in a session. Its control row (SEND / SCROLL /
+/// BACK) and list headings only appear there, and its text stands in one
+/// narrow column; from those the phone's area is estimated.
+enum PhoneCues {
+    static let headings: Set<String> = ["new messages", "messages", "suggested", "contacts", "recent",
+                                        "favorites", "conversations", "inbox", "chats"]
+
+    static func isPhone(_ blocks: [ScreenOCR.Block]) -> Bool {
+        let lines = blocks.flatMap { $0.text.components(separatedBy: "\n") }
+            .map { line in line.lowercased().split(separator: " ")
+                .filter { $0.contains(where: \.isLetter) && $0.count > 1 }.joined(separator: " ") }
+        let words = Set(lines.flatMap { $0.split(separator: " ").map(String.init) })
+        if lines.contains(where: { headings.contains($0) }) { return true }
+        return words.contains("send") && (words.contains("scroll") || words.contains("back"))
+    }
+
+    /// The column the phone's text stands in: the blocks around the median
+    /// centre, without the control row, as one rectangle (at most 45 % of
+    /// the width), or nil.
+    static func estimatedRect(_ blocks: [ScreenOCR.Block]) -> CGRect? {
+        let content = blocks.filter { block in
+            let key = block.text.lowercased().filter { $0.isLetter || $0 == " " }
+                .split(separator: " ").joined(separator: " ")
+            return !AppDelegate.navigationLabels.contains(key) && !key.isEmpty
+                && !["scroll", "send", "back"].contains(where: { key == $0 || key.hasPrefix($0 + " ") })
+        }
+        guard content.count >= 2 else { return nil }
+        let centres = content.map(\.bounds.midX).sorted()
+        let median = centres[centres.count / 2]
+        let column = content.filter { abs($0.bounds.midX - median) <= 0.16 }
+        guard column.count >= 2 else { return nil }
+        let union = column.dropFirst().reduce(column[0].bounds) { $0.union($1.bounds) }.insetBy(dx: -0.02, dy: -0.02)
+        guard union.width <= 0.45 else { return nil }
+        return union.intersection(CGRect(x: 0, y: 0, width: 1, height: 1))
     }
 }

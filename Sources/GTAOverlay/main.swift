@@ -179,6 +179,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private var speakerLabels: [String: String] = [:]
     /// The subtitle shown last, for the next line's context (note 1035 A4).
     private var lastSubtitleForContext: (source: String, translation: String, at: Date)?
+    /// The text of the last auto scan, for the stability gate (note 2352 P0-5).
+    private var autoReadStableTexts: Set<String> = []
     /// How long the subtitle on screen stays at least (note 1035 B6).
     private var minimumHold: TimeInterval = 0.7
     static let subtitleCache = SubtitleTranslationCache()
@@ -228,15 +230,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     static let systemScreenMarkers = ["playstation", "ps plus", "ps store", "add to cart", "add to library",
                                       "game library", "system software", "accessibility", "network settings"]
     static func applyScreenRules(_ blocks: [ScreenOCR.Block], analysis: ScreenAnalysis.Result)
-        -> (blocks: [ScreenOCR.Block], phone: Bool, system: Bool) {
+        -> (blocks: [ScreenOCR.Block], phone: Bool, system: Bool, phoneRect: CGRect?) {
         var kept = blocks
-        var phone = false
+        var phoneRect: CGRect?
+        // Note 2352 P0-2: the phone comes first. The image test, or else
+        // the phone's own text (SEND / SCROLL / BACK, list headings) with
+        // the column its text stands in.
         if let rect = analysis.phoneRect?.insetBy(dx: -0.02, dy: -0.02) {
             let inside = blocks.filter { rect.contains(CGPoint(x: $0.bounds.midX, y: $0.bounds.midY)) }
-            if inside.count >= 2 { kept = inside; phone = true }
+            if inside.count >= 2 { kept = inside; phoneRect = rect }
+        }
+        if phoneRect == nil, PhoneCues.isPhone(blocks), let rect = PhoneCues.estimatedRect(blocks) {
+            let inside = blocks.filter { rect.contains(CGPoint(x: $0.bounds.midX, y: $0.bounds.midY)) }
+            if inside.count >= 2 { kept = inside; phoneRect = rect }
+        }
+        if phoneRect != nil {
+            kept = phoneBlocks(kept)
+            return (kept, true, false, phoneRect)
         }
         let lower = kept.map { $0.text.lowercased() }.joined(separator: "\n")
-        let system = !phone && (analysis.purple || systemScreenMarkers.contains { lower.contains($0) })
+        let system = analysis.purple || systemScreenMarkers.contains { lower.contains($0) }
         if system {
             kept = kept.filter { block in
                 let line = block.text.components(separatedBy: .newlines).map(cleanReadingLine)
@@ -246,7 +259,142 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
                 return words >= 3 || line.filter(\.isLetter).count >= 12
             }
         }
-        return (kept, phone, system)
+        return (kept, false, system, nil)
+    }
+
+    /// The phone's text made ready to translate (note 2352 P0-2, P1-6, P1-8,
+    /// P1-9): the control row goes; a bubble the OCR cut in two is joined
+    /// ("Beers in your fridge and me" + "in your pad." came out as two
+    /// separate translations); a list block holding the next person's name
+    /// ("Donnie / Go get em / Kenton") is split at that name.
+    static func phoneBlocks(_ blocks: [ScreenOCR.Block]) -> [ScreenOCR.Block] {
+        // Control row out.
+        var list = blocks.filter { !isControlLabelBlock($0.text) }
+        // Split at a name line that is not the first line.
+        list = list.flatMap { block -> [ScreenOCR.Block] in
+            let lines = block.text.components(separatedBy: "\n").filter { !$0.trimmingCharacters(in: .whitespaces).isEmpty }
+            guard lines.count >= 3 else { return [block] }
+            var groups: [[String]] = []
+            for (index, line) in lines.enumerated() {
+                if index > 0, ReadingLayout.looksLikeName(line), groups.last.map({ $0.count >= 2 }) ?? false {
+                    groups.append([line])
+                } else if groups.isEmpty {
+                    groups.append([line])
+                } else {
+                    groups[groups.count - 1].append(line)
+                }
+            }
+            guard groups.count > 1 else { return [block] }
+            let step = block.bounds.height / CGFloat(lines.count)
+            var top = block.bounds.maxY
+            return groups.map { group in
+                let height = step * CGFloat(group.count)
+                defer { top -= height }
+                return ScreenOCR.Block(text: group.joined(separator: "\n"),
+                                       bounds: CGRect(x: block.bounds.minX, y: top - height,
+                                                      width: block.bounds.width, height: height))
+            }
+        }
+        // Join a bubble cut in two: the upper part does not end a sentence,
+        // the lower part starts in lowercase, directly below and overlapping
+        // in x.
+        let ordered = list.sorted { $0.bounds.maxY > $1.bounds.maxY }
+        var merged: [ScreenOCR.Block] = []
+        for block in ordered {
+            if let last = merged.last {
+                let lastLine = last.text.components(separatedBy: "\n").last?.trimmingCharacters(in: .whitespaces) ?? ""
+                let firstChar = block.text.trimmingCharacters(in: .whitespaces).first
+                let gap = last.bounds.minY - block.bounds.maxY
+                let lineHeight = last.bounds.height / CGFloat(max(1, last.text.components(separatedBy: "\n").count))
+                let overlapX = min(last.bounds.maxX, block.bounds.maxX) - max(last.bounds.minX, block.bounds.minX)
+                if let end = lastLine.last, !".!?…:".contains(end), let firstChar, firstChar.isLowercase,
+                   gap >= -lineHeight * 0.5, gap <= lineHeight * 1.6, overlapX > 0 {
+                    merged[merged.count - 1] = ScreenOCR.Block(text: last.text + "\n" + block.text,
+                                                               bounds: last.bounds.union(block.bounds))
+                    continue
+                }
+            }
+            merged.append(block)
+        }
+        return merged
+    }
+
+    /// Blocks worth reading on a non-book screen (note 2352 P1-7, P1-8):
+    /// no screen controls, nothing cut by the picture's left or right edge,
+    /// and per line no truncated previews ("my rum i..."), no scraps with a
+    /// stray bracket ("( lai) 123 km"), no lone non-words ("cottoniou",
+    /// "ento") and no lines made mostly of misread words ("Cal up the kusty
+    /// wnen sne's out.").
+    static func readableBlocks(_ blocks: [ScreenOCR.Block], phone: Bool = false) -> [ScreenOCR.Block] {
+        blocks.compactMap { block -> ScreenOCR.Block? in
+            if isControlLabelBlock(block.text) { return nil }
+            if block.bounds.minX < 0.004 || block.bounds.maxX > 0.996 { return nil }
+            let lines = block.text.components(separatedBy: "\n").filter { !isReadingScrap($0, phone: phone) }
+            guard !lines.isEmpty else { return nil }
+            return ScreenOCR.Block(text: lines.joined(separator: "\n"), bounds: block.bounds)
+        }
+    }
+
+    /// Words the slang list knows ("finna", "icl"): not misreads.
+    static let slangWords: Set<String> = {
+        let url = URL(fileURLWithPath: NSHomeDirectory())
+            .appendingPathComponent("Library/Application Support/GTAOverlay/slang.json")
+        guard let data = try? Data(contentsOf: url),
+              let entries = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]] else { return [] }
+        return Set(entries.compactMap { ($0["from"] as? String)?.lowercased() }
+            .flatMap { $0.split(separator: " ").map(String.init) })
+    }()
+
+    /// `phone`: a message list's previews are cut with "..." by design;
+    /// there only a short cut line (four words or fewer) is a scrap.
+    static func isReadingScrap(_ raw: String, phone: Bool = false) -> Bool {
+        let line = cleanReadingLine(raw).trimmingCharacters(in: .whitespaces)
+        if line.isEmpty { return true }
+        if lookupReadingTerm(line) != nil { return false }
+        let tokens = line.split(separator: " ").map(String.init)
+        if line.hasSuffix("...") || line.hasSuffix("…") {
+            if !phone || tokens.count <= 4 { return true }
+        }
+        let opens = line.filter { "([{".contains($0) }.count, closes = line.filter { ")]}".contains($0) }.count
+        if opens != closes, tokens.count <= 4 { return true }
+        let words = tokens.map { $0.trimmingCharacters(in: .punctuationCharacters) }
+            .filter { $0.count >= 3 && $0.allSatisfy { $0.isLetter || $0 == "'" || $0 == "’" } }
+        func misspelled(_ word: String) -> Bool {
+            let lower = word.lowercased()
+            if slangWords.contains(lower) || readingTerms[lower] != nil { return false }
+            let check = { NSSpellChecker.shared.checkSpelling(of: lower, startingAt: 0).location != NSNotFound }
+            return Thread.isMainThread ? check() : DispatchQueue.main.sync(execute: check)
+        }
+        if tokens.count == 1, let word = words.first, word == word.lowercased(), misspelled(word) { return true }
+        // Lowercase words only: names are capitalised and often "misspelled".
+        let lowercase = words.filter { $0 == $0.lowercased() }
+        let bad = lowercase.filter(misspelled).count
+        if bad >= 2, Double(bad) / Double(max(1, words.count)) >= 0.3 { return true }
+        return false
+    }
+
+    /// A block that is only screen controls (note 2352 P1-8): SCROLL, SEND,
+    /// BACK, EXIT and the like, with or without their button glyphs.
+    static func isControlLabelBlock(_ text: String) -> Bool {
+        let lines = text.components(separatedBy: "\n").map { line -> String in
+            line.lowercased().split(separator: " ")
+                .filter { token in
+                    // Single letters are button glyphs as read ("SCROLL B").
+                    token.filter(\.isLetter).count >= 2 && !promptGlyphs.contains(String(token))
+                }
+                .joined(separator: " ")
+        }.filter { !$0.isEmpty }
+        guard !lines.isEmpty else { return true }
+        return lines.allSatisfy { line in
+            navigationLabels.contains(line) || bookControlLabels.contains(line)
+                || line.split(separator: " ").allSatisfy { navigationLabels.contains(String($0)) || bookControlLabels.contains(String($0)) }
+        }
+    }
+
+    /// How much of `a` is in `b` (note 2352 P0-3).
+    static func containment(_ a: Set<String>, in b: Set<String>) -> Double {
+        guard !a.isEmpty else { return 0 }
+        return Double(a.intersection(b).count) / Double(a.count)
     }
 
     static func jaccard(_ a: Set<String>, _ b: Set<String>) -> Double {
@@ -721,6 +869,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             guard let self, !self.recordingMuteForRecording() else { return [] }
             return ReadingPanel.blocksForRecording()
         }
+        capture.platesProvider = { [weak self] in
+            guard let self, !self.recordingMuteForRecording() else { return [] }
+            return ReadingOverlayWindow.platesForRecording()
+        }
         capture.bookProvider = { [weak self] in
             guard let self, !self.recordingMuteForRecording() else { return [] }
             return BookReaderWindow.blocksForRecording()
@@ -816,6 +968,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
 
     private func beginInput() {
+        ScreenOCRService.shared.prewarm()
         inputGeneration += 1
         sourceEnded = false
         summaryWritten = false
@@ -1388,7 +1541,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
                                           options: .regularExpression)
             }
         let isFragment: (String) -> Bool = {
-            isUIFragmentLine($0) || SubtitleNoiseFilter.isGarbageLine($0)
+            isUIFragmentLine($0) || SubtitleNoiseFilter.isGarbageLine($0) || isCutPreviewLine($0)
         }
         var kept = lines.filter { !isFragment($0) }
         var dropped = lines.filter { isFragment($0) }
@@ -1398,6 +1551,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             kept = kept.enumerated().filter { !strays.contains($0.offset) }.map(\.element)
         }
         return (kept, dropped)
+    }
+
+    /// A phone list preview read as a subtitle (note 2352 P1-7: "my rum i..."
+    /// became the subtitle 「俺のラムを…」 over Shirley's row): no speaker,
+    /// starts in lowercase, four words or fewer, cut with "...".
+    static func isCutPreviewLine(_ line: String) -> Bool {
+        let trimmed = line.trimmingCharacters(in: .whitespaces)
+        guard trimmed.hasSuffix("...") || trimmed.hasSuffix("…"), !trimmed.contains(":"),
+              let first = trimmed.first, first.isLowercase else { return false }
+        return trimmed.split(separator: " ").count <= 4
     }
 
     private static func isUIFragmentLine(_ line: String) -> Bool {
@@ -1673,7 +1836,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
     private func buildControlWindow() {
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 500, height: 800),
-                              styleMask: [.titled, .closable, .miniaturizable],
+                              styleMask: [.titled, .closable, .miniaturizable, .resizable],
                               backing: .buffered, defer: false)
         window.title = "FreeCapture"
         window.isReleasedWhenClosed = false
@@ -1763,22 +1926,52 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         stack.alignment = .leading
         stack.spacing = 10
         stack.translatesAutoresizingMaskIntoConstraints = false
-        let content = NSView()
+        // Note 2352 P0-1: the controls grew taller than the screen and the
+        // lower settings (display, recording) could not be reached. They
+        // now sit in a scroll view; the window is resizable, never taller
+        // than the screen's visible area, and keeps its place and size
+        // across launches.
+        let content = FlippedView()
+        content.translatesAutoresizingMaskIntoConstraints = false
         content.addSubview(stack)
+        let scroll = NSScrollView()
+        scroll.hasVerticalScroller = true
+        scroll.hasHorizontalScroller = false
+        scroll.autohidesScrollers = true
+        scroll.drawsBackground = false
+        scroll.documentView = content
         NSLayoutConstraint.activate([
             stack.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 20),
             stack.trailingAnchor.constraint(lessThanOrEqualTo: content.trailingAnchor, constant: -20),
             stack.topAnchor.constraint(equalTo: content.topAnchor, constant: 16),
-            stack.bottomAnchor.constraint(lessThanOrEqualTo: content.bottomAnchor, constant: -16)
+            stack.bottomAnchor.constraint(equalTo: content.bottomAnchor, constant: -16),
+            content.leadingAnchor.constraint(equalTo: scroll.contentView.leadingAnchor),
+            content.trailingAnchor.constraint(equalTo: scroll.contentView.trailingAnchor),
+            content.topAnchor.constraint(equalTo: scroll.contentView.topAnchor),
         ])
-        window.contentView = content
-        // Fit the window to the controls (note 0746 added the reading
-        // settings), within the screen.
+        window.contentView = scroll
         let fitting = stack.fittingSize
-        let maxHeight = (NSScreen.main?.visibleFrame.height ?? 900) - 40
-        window.setContentSize(NSSize(width: max(500, fitting.width + 40), height: min(maxHeight, fitting.height + 32)))
+        let visible = NSScreen.main?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
+        window.contentMinSize = NSSize(width: max(500, fitting.width + 40), height: 300)
+        window.setContentSize(NSSize(width: max(500, fitting.width + 40),
+                                     height: min(visible.height - 40, fitting.height + 32)))
         window.center()
+        // Saved position and size, then clamped to the screen in case the
+        // display changed since (or the saved frame came from an older,
+        // taller window).
+        window.setFrameAutosaveName("FreeCaptureControlWindow")
+        window.setFrame(Self.clampedFrame(window.frame, to: visible), display: false)
         controlWindow = window
+    }
+
+    /// A frame moved and shrunk to lie inside `visible` (note 2352 P0-1).
+    static func clampedFrame(_ frame: NSRect, to visible: NSRect) -> NSRect {
+        var f = frame
+        f.size.height = min(f.height, visible.height)
+        f.size.width = min(f.width, visible.width)
+        f.origin.y = min(max(f.origin.y, visible.minY), visible.maxY - f.height)
+        f.origin.x = min(max(f.origin.x, visible.minX), visible.maxX - f.width)
+        return f
     }
 
     private func updateControlUI() {
@@ -2216,6 +2409,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     /// pipeline; this is where they belong.
     @objc private func translateScreen() {
         guard let source, let frame = source.latestFrame, !readingBusy else { return }
+        // Note 2352 P0-3: an automatic read already translating this screen
+        // is joined, not run a second time (at 14:46:24 every block was
+        // translated twice, once by each).
+        if autoReadBusy {
+            readingStatus?.stringValue = "自動の読み取りに合流しました（表示まで少しお待ちください）"
+            logger.record("reading_manual_joined_auto", fields: [:])
+            return
+        }
         // The manual read shares the one-at-a-time full-screen OCR
         // gate with the auto reader and the instruction scan
         // (second review P1-01): concurrent Vision passes starved
@@ -2241,9 +2442,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         logger.record("reading_started", fields: [:])
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             guard let self else { return }
-            let blocks: [ScreenOCR.Block]
+            let ocrBlocks: [ScreenOCR.Block]
             do {
-                blocks = ScreenOCR.mergeSentenceBlocks(
+                ocrBlocks = ScreenOCR.mergeSentenceBlocks(
                     try ScreenOCRService.shared.recognizeBlocks(frame))
             } catch {
                 DispatchQueue.main.async {
@@ -2263,6 +2464,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
                 }
                 return
             }
+            // The same screen rules as the automatic read (note 2352).
+            let manualScreen = Self.applyScreenRules(ocrBlocks, analysis: ScreenAnalysis.analyze(frame))
+            let blocks = Self.isBookScreen(manualScreen.blocks) ? manualScreen.blocks
+                : Self.readableBlocks(manualScreen.blocks, phone: manualScreen.phone)
             DispatchQueue.main.async {
                 guard self.releaseScreenOCRGate(dispatchID: dispatchID) else { return }
                 // The success stamp belongs to the input that
@@ -2293,7 +2498,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
                         self.readingButton?.isEnabled = true
                         self.readingStatus?.stringValue = "\(results.count)件のテキストを訳しました"
                         self.logger.record("reading_displayed", fields: ["blocks": results.count])
-                        self.presentReading(results, videoSize: CGSize(width: CGFloat(frame.width),
+                        self.presentReading(results, phoneRect: manualScreen.phoneRect,
+                                            videoSize: CGSize(width: CGFloat(frame.width),
                                                                        height: CGFloat(frame.height)))
                         self.readingOverlayShown = true
                         self.lastReadingValidationAt = Date()
@@ -2434,12 +2640,29 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
                 // same" and the old page's translation stayed (note 0227,
                 // "one page behind").
                 let texts = Self.readingTextSet(blocks).subtracting(Self.bookControlLabels)
+                // Note 2352 P0-3: a screen that only GREW (the map picked up
+                // more labels: 13 -> 18 -> 25 blocks, redrawn three times
+                // over the reader) still holds what is shown: same screen.
                 if self.autoReadOverlayShown || self.readingPanelAutoShown,
-                   Self.jaccard(texts, self.autoReadShownTexts) >= 0.75 {
+                   Self.jaccard(texts, self.autoReadShownTexts) >= 0.75
+                    || Self.containment(self.autoReadShownTexts, in: texts) >= 0.8 {
                     self.lastAutoReadFingerprint = fingerprint
                     self.lastReadingValidationAt = Date()
                     self.autoReadBusy = false
                     self.autoReadBusySince = nil
+                    return
+                }
+                // Note 2352 P0-5: what is on screen for a moment is not read.
+                // A new screen is read only when the next scan (0.8 s later)
+                // finds the same text again.
+                if blocks.count >= 1, totalChars >= 30,
+                   !Self.fingerprintMatches(fingerprint, self.lastAutoReadFingerprint),
+                   Self.jaccard(texts, self.autoReadStableTexts) < 0.6 {
+                    self.autoReadStableTexts = texts
+                    self.lastAutoReadAttemptAt = Date().addingTimeInterval(-1.7)
+                    self.autoReadBusy = false
+                    self.autoReadBusySince = nil
+                    self.logger.record("reading_auto_waiting_stable", fields: ["blocks": blocks.count])
                     return
                 }
                 if blocks.count >= 1, totalChars >= 30,
@@ -2462,7 +2685,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
                     // (note 0746, continuing 0232's fragment rule).
                     let bookMode = Self.isBookScreen(blocks) || (screen.system && analysis.purple)
                     let bookPage = Self.isBookScreen(blocks)
-                    let readBlocks = bookPage ? Self.bookContentBlocks(blocks) : blocks
+                    // Not book pages: screen controls and OCR scraps are not
+                    // read at all (note 2352 P1-7, P1-8).
+                    let readBlocks = bookPage ? Self.bookContentBlocks(blocks)
+                        : Self.readableBlocks(blocks, phone: screen.phone)
                     // 「看板・ポスター・ネオンは訳さない」: outside menus, the
                     // phone, books and console screens, nothing is auto-read.
                     if self.signsExcluded, !self.menuScreenActive, !bookMode,
@@ -2474,6 +2700,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
                     }
                     if screen.phone || screen.system {
                         self.logger.record("reading_screen_rules", fields: [
+                            "phone_source": analysis.phoneRect != nil ? "image" : (screen.phone ? "text" : "none"),
                             "phone": screen.phone, "system": screen.system, "purple": analysis.purple,
                             "kept": blocks.count, "dropped": ocrBlocks.count - blocks.count])
                     }
@@ -2560,7 +2787,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
                                 return
                             } else {
                                 self.bookReader?.orderOut(nil)
-                                self.presentReading(results, videoSize: CGSize(width: CGFloat(frame.width),
+                                self.presentReading(results, phoneRect: screen.phoneRect,
+                                                    videoSize: CGSize(width: CGFloat(frame.width),
                                                                                height: CGFloat(frame.height)))
                                 self.readingPanelAutoShown = true
                             }
@@ -2719,6 +2947,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
                     && !Self.promptMatches(block.text, subtitleText)
                     && !Self.matchesSubtitleLines(block.text, subtitleLines)
             }
+            // Note 2352 P0-6: button prompts anywhere on screen (the trunk's
+            // "△ CLOSE" / "□ STOW BAG" sit by the car, outside both
+            // areas above, and got no chip). Only the prompt lines of a
+            // block are taken; menu navigation (SCROLL, SEND, BACK…) is not.
+            let promptBlocks: [ScreenOCR.Block] = blocks.compactMap { block in
+                let lines = block.text.components(separatedBy: "\n")
+                guard lines.count <= 3 else { return nil }
+                let prompts = lines.compactMap { Self.buttonPromptAction($0, standalone: lines.count == 1) }
+                guard !prompts.isEmpty, !Self.matchesSubtitleLines(block.text, subtitleLines) else { return nil }
+                return ScreenOCR.Block(text: prompts.joined(separator: "\n"), bounds: block.bounds)
+            }.filter { prompt in
+                !(topBlocks + bottomBlocks).contains { $0.bounds.intersects(prompt.bounds) }
+            }
             let subtitleExcluded = blocks.filter {
                 Self.looksLikeInstruction($0.text)
                     && Self.matchesSubtitleLines($0.text, subtitleLines)
@@ -2726,7 +2967,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             // A map label riding in a prompt block ("Pawn a Collectible
             // Card" / "Leonida Straits", note 2231) is dropped from the
             // candidate when the block also holds a sentence line.
-            let candidates = (topBlocks + bottomBlocks).map { block -> (text: String, bounds: CGRect) in
+            let candidates = (topBlocks + bottomBlocks + promptBlocks.prefix(4)).map { block -> (text: String, bounds: CGRect) in
                 let lines = block.text.components(separatedBy: "\n")
                 let sentences = lines.filter { !Self.isStandaloneLabel($0) }
                 guard lines.count > 1, !sentences.isEmpty, sentences.count < lines.count else {
@@ -3325,6 +3566,42 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         }
     }
 
+    /// Note 2352 P0-6/P1-8: the action of a button-prompt line, or nil.
+    /// A prompt is a button glyph (△ □ ○ ×, often read as A / D / O / X)
+    /// next to an ALL-CAPS action of one to four words starting with an
+    /// action verb ("A CLOSE" -> "CLOSE", "STOW BAG □" -> "STOW BAG").
+    /// Without a glyph only a standalone line of up to three words counts.
+    /// Menu navigation is never a prompt.
+    static let promptGlyphs: Set<String> = ["△", "□", "○", "×", "✕", "◯", "⊗", "▢", "a", "o", "x", "d", "®",
+                                            "l1", "l2", "l3", "r1", "r2", "r3", "(l1", "(l2", "(l3", "(r1", "(r2", "(r3"]
+    static let promptVerbs: Set<String> = [
+        "close", "open", "stow", "take", "enter", "pick", "drop", "search", "loot", "talk", "buy", "sell",
+        "use", "hold", "change", "swap", "store", "put", "remove", "equip", "interact", "get", "carry",
+        "lock", "unlock", "sit", "leave", "shower", "scrub", "move", "rob", "steal", "hide", "reload",
+        "call", "answer", "accept", "decline", "start", "stop", "skip", "refuel", "repair", "wash", "eat",
+        "drink", "smoke", "dance", "rest", "sleep", "inspect", "check", "read", "collect", "grab", "give",
+        "pay", "wear", "try", "browse", "cash", "rent", "hire", "climb", "jump", "push", "pull", "knock",
+        "ring", "flip", "turn", "toggle", "deposit", "withdraw", "sit", "stand", "lie", "play", "watch"]
+    static let navigationLabels: Set<String> = [
+        "scroll", "send", "back", "exit", "select", "zoom", "navigate", "confirm", "cancel", "next", "previous",
+        "prev", "next page", "previous page", "hide text", "show text", "put back", "set destination", "menu",
+        "options", "continue", "quit", "go back", "return", "tab", "page", "filter", "sort", "details", "info",
+        "view on map", "waypoint", "set waypoint", "legend", "close menu"]
+
+    static func buttonPromptAction(_ line: String, standalone: Bool) -> String? {
+        var tokens = line.trimmingCharacters(in: .whitespaces).split(separator: " ").map(String.init)
+        var glyph = false
+        while let first = tokens.first, promptGlyphs.contains(first.lowercased()) { tokens.removeFirst(); glyph = true }
+        while let last = tokens.last, promptGlyphs.contains(last.lowercased()) { tokens.removeLast(); glyph = true }
+        guard (1...4).contains(tokens.count), let verb = tokens.first?.lowercased() else { return nil }
+        let action = tokens.joined(separator: " ")
+        let letters = action.filter(\.isLetter)
+        guard letters.count >= 3, letters == letters.uppercased() else { return nil }
+        guard promptVerbs.contains(verb), !navigationLabels.contains(action.lowercased()) else { return nil }
+        guard glyph || (standalone && tokens.count <= 3) else { return nil }
+        return action
+    }
+
     /// An instruction is a sentence, not a HUD label: the weapon
     /// wheel's "WEAPONS ITEMS" header and the money counter live in
     /// the same top band and were translated on the first live run.
@@ -3535,7 +3812,41 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
 
     private func presentReading(_ results: [(source: String, translation: String, bounds: CGRect)],
-                                videoSize: CGSize) {
+                                phoneRect: CGRect? = nil, videoSize: CGSize) {
+        // The phone (addendum 2026-12-01): plates on the phone's screen, the
+        // rest in the side panel, never chips and never both.
+        if let phone = phoneRect {
+            let useful = ReadingPanel.panelBlocks(results)
+            let heading = useful.filter { block in
+                !block.source.contains("\n") && ReadingLayout.looksLikeName(block.source)
+            }.max { $0.bounds.maxY < $1.bounds.maxY }
+            let contact = heading.flatMap { $0.bounds.maxY >= phone.maxY - phone.height * 0.25 ? $0.translation : nil }
+            let messages = useful.filter { block in
+                !(block.source == heading?.source && block.bounds == heading?.bounds)
+                    && !(!block.source.contains("\n") && ReadingLayout.looksLikeName(block.source))
+            }
+            let inputs = messages.map { block in
+                PhonePlates.Input(source: block.source,
+                                  text: PhonePlates.plateText(source: block.source, translation: block.translation,
+                                                              bounds: block.bounds, phone: phone, contact: contact),
+                                  bounds: block.bounds)
+            }
+            let laid = PhonePlates.layout(inputs, phone: phone)
+            readingOverlay?.showPlates(laid.plates, videoSize: videoSize)
+            let overflowSources = Set(laid.overflow.map(\.source))
+            let overflow = messages.filter { overflowSources.contains($0.source) }
+            if overflow.isEmpty {
+                readingPanel?.orderOut(nil)
+            } else {
+                if readingPanel == nil { readingPanel = ReadingPanel() }
+                if let preview { readingPanel?.align(to: preview.contentRect(forFrameRect: preview.frame)) }
+                readingPanel?.show(blocks: overflow)
+            }
+            logger.record("reading_layout", fields: ["kind": "phone_plates", "plates": laid.plates.count,
+                                                     "overflow": overflow.count, "blocks": results.count,
+                                                     "contact": contact ?? ""])
+            return
+        }
         let kind = Self.readingLayoutKind(results.map(\.source))
         switch kind {
         case .snsChips:
@@ -4087,8 +4398,32 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         }
         // A leading one-letter scrap too ("A CLOSE" -> 「閉まった」,
         // "E REMOVE", notes 2339 / 0009).
-        if parts.count >= 2, let first = parts.first, first.count == 1 {
-            return readingTerms[parts.dropFirst().joined(separator: " ")]
+        if parts.count >= 2, let first = parts.first, first.count == 1,
+           let term = readingTerms[parts.dropFirst().joined(separator: " ")] {
+            return term
+        }
+        // A price with a label (note 2352 P1-9): "STOW STASH BAG ($1,280)"
+        // became 「ストウ・スタッシュ・バッグ」, "$1,280 VERY LOW" 「激安」.
+        // The label is looked up alone and the price is kept as it is.
+        if let priced = splitPrice(line), let term = lookupReadingTerm(priced.label) {
+            return priced.leading ? "\(priced.price) \(term)" : "\(term) (\(priced.price))"
+        }
+        return nil
+    }
+
+    /// "LABEL ($1,280)" / "LABEL $1,280" / "$1,280 LABEL" -> label and price.
+    static func splitPrice(_ line: String) -> (label: String, price: String, leading: Bool)? {
+        let trimmed = line.trimmingCharacters(in: .whitespaces)
+        let pricePattern = #"\$[0-9][0-9,]*(\.[0-9]+)?"#
+        if let r = trimmed.range(of: #"\s*\(?"# + pricePattern + #"\)?$"#, options: .regularExpression) {
+            let label = String(trimmed[..<r.lowerBound]).trimmingCharacters(in: .whitespaces)
+            let price = String(trimmed[r]).trimmingCharacters(in: CharacterSet(charactersIn: " ()"))
+            if !label.isEmpty, label.contains(where: \.isLetter) { return (label, price, false) }
+        }
+        if let r = trimmed.range(of: "^" + pricePattern + #"\s+"#, options: .regularExpression) {
+            let label = String(trimmed[r.upperBound...]).trimmingCharacters(in: .whitespaces)
+            let price = String(trimmed[r]).trimmingCharacters(in: .whitespaces)
+            if !label.isEmpty, label.contains(where: \.isLetter) { return (label, price, true) }
         }
         return nil
     }
@@ -4788,4 +5123,11 @@ final class SubtitleTranslationCache {
         }
         entries[key] = (translation, Date())
     }
+}
+
+
+/// A view with its origin at the top left, for scrolled content that
+/// should start at the top (note 2352 P0-1).
+final class FlippedView: NSView {
+    override var isFlipped: Bool { true }
 }

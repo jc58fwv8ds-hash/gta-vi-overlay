@@ -237,5 +237,15 @@
     "user": "Go get 'em!",
     "assistant": "やっちまえ！",
     "note": "Note 0215: encouragement, not an errand (「買ってきてくれ。」)."
+  },
+  {
+    "user": "Brian will pay for any narcotics, jewelry and marked bills dropped off at his lockup.",
+    "assistant": "ブライアンの保管庫に持ち込んだ麻薬、宝石、印のついた札には、ブライアンが金を払ってくれる。",
+    "note": "Note 2352 P1-9: lockup は密売品の保管場所（「拘置所」は誤り）。"
+  },
+  {
+    "user": "Hey Jason! Was good?",
+    "assistant": "よう、ジェイソン！調子はどうだ？",
+    "note": "Note 2352 P1-9: Was good = wassup（「うまいぞ」は誤り）。"
   }
 ]
