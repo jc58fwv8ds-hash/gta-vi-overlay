@@ -346,6 +346,12 @@ enum PhonePlates {
         let rect: CGRect; let text: String; let source: String
         var fontSize: CGFloat = 0
         var opaque = false
+        func shifted(_ offset: CGPoint) -> Plate {
+            guard offset != .zero else { return self }
+            var copy = Plate(rect: rect.offsetBy(dx: offset.x, dy: offset.y), text: text, source: source)
+            copy.fontSize = fontSize; copy.opaque = opaque
+            return copy
+        }
     }
     struct Input { let source: String; let text: String; let bounds: CGRect }
 
@@ -469,13 +475,16 @@ enum CoverPlates {
 
     struct Input { let source: String; let text: String; let bounds: CGRect }
 
-    static func layout(_ inputs: [Input], scale: Double = DisplaySettings.readingScale)
+    /// `occupied`: plates already on screen (normalized) that new ones must
+    /// not overlap (addendum 3: added messages join, nothing is rebuilt).
+    static func layout(_ inputs: [Input], scale: Double = DisplaySettings.readingScale,
+                       occupied: [CGRect] = [])
         -> (plates: [PhonePlates.Plate], skipped: [Input]) {
         let W = PhonePlates.reference.width, H = PhonePlates.reference.height
         let largest = H * 0.026 * scale
         let floor = H * 0.012 * scale
         var plates: [PhonePlates.Plate] = []
-        var placed: [CGRect] = []
+        var placed: [CGRect] = occupied.map { CGRect(x: $0.minX * W, y: $0.minY * H, width: $0.width * W, height: $0.height * H) }
         var skipped: [Input] = []
         // Larger blocks first: they are the item text; scraps lose overlaps.
         for input in inputs.sorted(by: { $0.bounds.width * $0.bounds.height > $1.bounds.width * $1.bounds.height }) {

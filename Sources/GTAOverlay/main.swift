@@ -229,6 +229,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     ///   terms are not read ("PSS * Extra" -> 「追伸：おまけ」, this morning).
     static let systemScreenMarkers = ["playstation", "ps plus", "ps store", "add to cart", "add to library",
                                       "game library", "system software", "accessibility", "network settings"]
+    /// Screen rules on the raw OCR lines, then sentence joining only where
+    /// it belongs (note 0022): never on the phone (separate bubbles stay
+    /// separate; a bubble's own wrapped lines are joined by phoneBlocks).
+    static func screenRulesThenJoin(_ raw: [ScreenOCR.Block], analysis: ScreenAnalysis.Result)
+        -> (blocks: [ScreenOCR.Block], phone: Bool, system: Bool, phoneRect: CGRect?) {
+        let ruled = applyScreenRules(raw, analysis: analysis)
+        guard !ruled.phone else { return ruled }
+        return (ScreenOCR.mergeSentenceBlocks(ruled.blocks), ruled.phone, ruled.system, ruled.phoneRect)
+    }
+
     static func applyScreenRules(_ blocks: [ScreenOCR.Block], analysis: ScreenAnalysis.Result)
         -> (blocks: [ScreenOCR.Block], phone: Bool, system: Bool, phoneRect: CGRect?) {
         var kept = blocks
@@ -308,7 +318,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
                 let lineHeight = last.bounds.height / CGFloat(max(1, last.text.components(separatedBy: "\n").count))
                 let overlapX = min(last.bounds.maxX, block.bounds.maxX) - max(last.bounds.minX, block.bounds.minX)
                 if let end = lastLine.last, !".!?…:".contains(end), let firstChar, firstChar.isLowercase,
-                   gap >= -lineHeight * 0.5, gap <= lineHeight * 1.6, overlapX > 0 {
+                   // Lines of one bubble sit close (about a third of a line
+                   // apart); the next bubble is a line or more away.
+                   gap >= -lineHeight * 0.5, gap <= lineHeight * 0.7, overlapX > 0 {
                     merged[merged.count - 1] = ScreenOCR.Block(text: last.text + "\n" + block.text,
                                                                bounds: last.bounds.union(block.bounds))
                     continue
@@ -2469,8 +2481,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             guard let self else { return }
             let ocrBlocks: [ScreenOCR.Block]
             do {
-                ocrBlocks = ScreenOCR.mergeSentenceBlocks(
-                    try ScreenOCRService.shared.recognizeBlocks(frame))
+                // Raw lines; joining comes after the screen rules (note 0022:
+                // joined before them, two phone bubbles became one block).
+                ocrBlocks = try ScreenOCRService.shared.recognizeBlocks(frame)
             } catch {
                 DispatchQueue.main.async {
                     guard self.releaseScreenOCRGate(dispatchID: dispatchID) else { return }
@@ -2490,7 +2503,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
                 return
             }
             // The same screen rules as the automatic read (note 2352).
-            let manualScreen = Self.applyScreenRules(ocrBlocks, analysis: ScreenAnalysis.analyze(frame))
+            let manualScreen = Self.screenRulesThenJoin(ocrBlocks, analysis: ScreenAnalysis.analyze(frame))
             let blocks = Self.isBookScreen(manualScreen.blocks) ? manualScreen.blocks
                 : Self.readableBlocks(manualScreen.blocks, phone: manualScreen.phone)
             DispatchQueue.main.async {
@@ -2523,7 +2536,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
                         self.readingButton?.isEnabled = true
                         self.readingStatus?.stringValue = "\(results.count)件のテキストを訳しました"
                         self.logger.record("reading_displayed", fields: ["blocks": results.count])
-                        self.presentReading(results, phoneRect: manualScreen.phoneRect,
+                        self.presentReading(results, phoneRect: manualScreen.phoneRect, ocrFrame: frame,
                                             videoSize: CGSize(width: CGFloat(frame.width),
                                                                        height: CGFloat(frame.height)))
                         self.readingOverlayShown = true
@@ -2617,8 +2630,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             guard let self else { return }
             let ocrBlocks: [ScreenOCR.Block]
             do {
-                ocrBlocks = ScreenOCR.mergeSentenceBlocks(
-                    try ScreenOCRService.shared.recognizeBlocks(frame))
+                // Raw lines; joining comes after the screen rules (note 0022:
+                // joined before them, two phone bubbles became one block).
+                ocrBlocks = try ScreenOCRService.shared.recognizeBlocks(frame)
             } catch {
                 DispatchQueue.main.async {
                     guard self.releaseScreenOCRGate(dispatchID: dispatchID) else { return }
@@ -2636,7 +2650,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             // one stands in the frame; short scraps of console / store
             // screens are not auto-read.
             let analysis = ScreenAnalysis.analyze(frame)
-            let screen = Self.applyScreenRules(ocrBlocks, analysis: analysis)
+            let screen = Self.screenRulesThenJoin(ocrBlocks, analysis: analysis)
             let blocks = screen.blocks
             let totalChars = blocks.reduce(0) { $0 + $1.text.count }
             let fingerprint = Self.screenFingerprint(blocks)
@@ -2673,6 +2687,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
                     || Self.containment(self.autoReadShownTexts, in: texts) >= 0.8 {
                     self.lastAutoReadFingerprint = fingerprint
                     self.lastReadingValidationAt = Date()
+                    // Addendum 3: the shown screen is never rebuilt. Blocks
+                    // without a plate yet (a new message, or a line whose
+                    // translation came back empty) are translated and added;
+                    // the plates already shown stay where they are.
+                    let candidates = Self.isBookScreen(blocks) ? [] : Self.readableBlocks(blocks, phone: screen.phone)
+                    let missing = candidates.filter { block in
+                        let key = ReadingTranslationCache.key(block.text)
+                        return !self.platedKeys.contains(key) && (self.retryCounts[key] ?? 0) < 2
+                    }
+                    if !missing.isEmpty, missing.count <= 8, !ReadingOverlayWindow.platesForRecording().isEmpty {
+                        self.addPlates(for: missing, phoneRect: screen.phoneRect, frame: frame)
+                        return
+                    }
                     self.autoReadBusy = false
                     self.autoReadBusySince = nil
                     return
@@ -2812,7 +2839,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
                                 return
                             } else {
                                 self.bookReader?.orderOut(nil)
-                                self.presentReading(results, phoneRect: screen.phoneRect,
+                                self.presentReading(results, phoneRect: screen.phoneRect, ocrFrame: frame,
                                                     videoSize: CGSize(width: CGFloat(frame.width),
                                                                                height: CGFloat(frame.height)))
                                 self.readingPanelAutoShown = true
@@ -3097,8 +3124,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             var results: [(source: String, translation: String, bounds: CGRect)] = []
             for candidate in candidates {
                 if Task.isCancelled { return }
-                let translation = await self.translateReadingBlock(candidate.text,
-                                                                   priority: .instruction)
+                let translation = await self.translateInstruction(candidate.text)
                 results.append((source: candidate.text, translation: translation,
                                 bounds: candidate.bounds))
             }
@@ -3598,7 +3624,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     /// Without a glyph only a standalone line of up to three words counts.
     /// Menu navigation is never a prompt.
     static let promptGlyphs: Set<String> = ["△", "□", "○", "×", "✕", "◯", "⊗", "▢", "a", "o", "x", "d", "®",
-                                            "l1", "l2", "l3", "r1", "r2", "r3", "(l1", "(l2", "(l3", "(r1", "(r2", "(r3"]
+                                            "l1", "l2", "l3", "r1", "r2", "r3", "(l1", "(l2", "(l3", "(r1", "(r2", "(r3",
+                                            // × and ○ as the OCR read them next to TALK (addendum 4):
+                                            // "TALK Y", "TALK 8", "TALK *", "TALK &", "DECLINE C".
+                                            "y", "8", "*", "&", "c", "b", "•", "(r)", "(r))", "(l)"]
+    /// Glyphs that are only symbols: next to one of these any ALL-CAPS
+    /// action is a prompt, verb list or not (addendum 4: TAUNT was not in
+    /// the list and never got a chip, while TALK above it did).
+    static let symbolGlyphs: Set<String> = ["△", "□", "○", "×", "✕", "◯", "⊗", "▢", "®"]
     static let promptVerbs: Set<String> = [
         "close", "open", "stow", "take", "enter", "pick", "drop", "search", "loot", "talk", "buy", "sell",
         "use", "hold", "change", "swap", "store", "put", "remove", "equip", "interact", "get", "carry",
@@ -3606,7 +3639,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         "call", "answer", "accept", "decline", "start", "stop", "skip", "refuel", "repair", "wash", "eat",
         "drink", "smoke", "dance", "rest", "sleep", "inspect", "check", "read", "collect", "grab", "give",
         "pay", "wear", "try", "browse", "cash", "rent", "hire", "climb", "jump", "push", "pull", "knock",
-        "ring", "flip", "turn", "toggle", "deposit", "withdraw", "sit", "stand", "lie", "play", "watch"]
+        "ring", "flip", "turn", "toggle", "deposit", "withdraw", "sit", "stand", "lie", "play", "watch",
+        // Addendum 4: interaction prompts beside TALK.
+        "taunt", "greet", "insult", "flirt", "threaten", "compliment", "apologize", "ask", "tell", "hug",
+        "kiss", "wave", "follow", "wait", "help", "ignore", "intimidate", "show", "drive", "ride", "park",
+        "honk", "crouch", "cover", "pet", "feed", "fill", "plant", "detonate", "throw", "inspect", "dive"]
     static let navigationLabels: Set<String> = [
         "scroll", "send", "back", "exit", "select", "zoom", "navigate", "confirm", "cancel", "next", "previous",
         "prev", "next page", "previous page", "hide text", "show text", "put back", "set destination", "menu",
@@ -3616,13 +3653,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     static func buttonPromptAction(_ line: String, standalone: Bool) -> String? {
         var tokens = line.trimmingCharacters(in: .whitespaces).split(separator: " ").map(String.init)
         var glyph = false
-        while let first = tokens.first, promptGlyphs.contains(first.lowercased()) { tokens.removeFirst(); glyph = true }
-        while let last = tokens.last, promptGlyphs.contains(last.lowercased()) { tokens.removeLast(); glyph = true }
+        var symbol = false
+        while let first = tokens.first, promptGlyphs.contains(first.lowercased()) {
+            symbol = symbol || symbolGlyphs.contains(first); tokens.removeFirst(); glyph = true
+        }
+        while let last = tokens.last, promptGlyphs.contains(last.lowercased()) {
+            symbol = symbol || symbolGlyphs.contains(last); tokens.removeLast(); glyph = true
+        }
         guard (1...4).contains(tokens.count), let verb = tokens.first?.lowercased() else { return nil }
         let action = tokens.joined(separator: " ")
         let letters = action.filter(\.isLetter)
         guard letters.count >= 3, letters == letters.uppercased() else { return nil }
-        guard promptVerbs.contains(verb), !navigationLabels.contains(action.lowercased()) else { return nil }
+        guard !navigationLabels.contains(action.lowercased()) else { return nil }
+        // A known action verb, or any action next to a real button symbol,
+        // or a word the dictionary knows as a prompt (TAUNT, LOOT, ...).
+        let known = promptVerbs.contains(verb) || readingTerms[action.lowercased()] != nil
+        guard known || symbol else { return nil }
         guard glyph || (standalone && tokens.count <= 3) else { return nil }
         return action
     }
@@ -3762,6 +3808,53 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         max(48, min(768, text.count + 32))
     }
 
+    /// An instruction chip's text (addendum 4). Button-prompt lines are
+    /// translated one by one: the button glyph as the OCR read it ("TALK Y",
+    /// "TALK 8", "DECLINE C") is stripped, the dictionary is tried, and an
+    /// empty result is retried once without the remembered failure. A line
+    /// still empty is left out — no blank line in a chip ("承諾\n" for
+    /// "ACCEPT / DECLINE C"). Sentences go as one block, as before.
+    private func translateInstruction(_ text: String) async -> String {
+        let lines = text.components(separatedBy: "\n").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+        let prompts = lines.map { Self.buttonPromptAction($0, standalone: lines.count == 1) ?? Self.promptCore($0) }
+        let isPromptList = !lines.isEmpty && prompts.allSatisfy { core in
+            core.split(separator: " ").count <= 4 && core.filter(\.isLetter) == core.filter(\.isLetter).uppercased()
+        }
+        guard isPromptList else {
+            var result = await translateReadingBlock(text, priority: .instruction)
+            if result.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                result = await translateReadingBlock(text, priority: .instruction, retryFailed: true)
+            }
+            return result.components(separatedBy: "\n").filter { !$0.trimmingCharacters(in: .whitespaces).isEmpty }
+                .joined(separator: "\n")
+        }
+        var out: [String] = []
+        for core in prompts {
+            if let term = Self.lookupReadingTerm(core) { out.append(term); continue }
+            var value = await translateReadingBlock(core, priority: .instruction)
+            if value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                value = await translateReadingBlock(core, priority: .instruction, retryFailed: true)
+            }
+            let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
+            if trimmed.isEmpty {
+                logger.record("instruction_line_dropped_empty", fields: ["source": core])
+            } else {
+                out.append(trimmed)
+            }
+        }
+        return out.joined(separator: "\n")
+    }
+
+    /// A prompt line without stray one-character tokens at either end.
+    static func promptCore(_ line: String) -> String {
+        var tokens = line.split(separator: " ").map(String.init)
+        while let last = tokens.last, last.filter({ $0.isLetter || $0.isNumber }).count <= 1 || promptGlyphs.contains(last.lowercased()),
+              tokens.count > 1 { tokens.removeLast() }
+        while let first = tokens.first, first.filter({ $0.isLetter || $0.isNumber }).count <= 1 || promptGlyphs.contains(first.lowercased()),
+              tokens.count > 1 { tokens.removeFirst() }
+        return tokens.joined(separator: " ")
+    }
+
     private func gatedTranslate(_ text: String, maxTokens: Int,
                                 priority: TranslationScheduler.Priority) async -> String? {
         guard await translationScheduler.acquire(priority: priority, timeout: 30) else {
@@ -3777,12 +3870,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     /// as one unit so the model keeps the block's context.
     private func translateReadingBlock(_ text: String,
                                        priority: TranslationScheduler.Priority,
-                                       book: Bool = false) async -> String {
+                                       book: Bool = false, retryFailed: Bool = false) async -> String {
         // Same source, same translation (note 0119): a magazine page
         // re-read every few seconds was retranslated each time — 269
         // translations of 128 distinct blocks in two minutes — and the
         // wording changed between passes (three versions of one block).
-        if let cached = Self.readingCache.value(for: text) { return cached }
+        // A retry (addendum 3) skips a remembered failure, not a translation.
+        if let cached = Self.readingCache.value(for: text), !(retryFailed && cached.isEmpty) { return cached }
         // Note 0746: the work's atmosphere, characters, first-person rule,
         // tone and engine ride along with every reading translation.
         // Book / magazine pages may go to Gemma (engine setting).
@@ -3836,8 +3930,117 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         return .panelAndChips
     }
 
+    // MARK: Plate tracking (addendum 3, 00:22)
+
+    private var plateTrackRef: [UInt8]?
+    private var plateTrackRegion = CGRect.zero
+    private var plateTrackMisses = 0
+    private var plateTrackTimer: Timer?
+    private var plateTrackBusy = false
+    private let plateTrackQueue = DispatchQueue(label: "plate-track", qos: .userInitiated)
+
+    /// Plates follow what they cover and go as soon as it is gone.
+    private func startPlateTracking(ocrFrame: CGImage?, plates: [PhonePlates.Plate]) {
+        plateTrackTimer?.invalidate()
+        plateTrackTimer = nil
+        guard let ocrFrame, let first = plates.first, let reference = PlateTracker.gray(ocrFrame) else { return }
+        plateTrackRef = reference
+        plateTrackRegion = plates.dropFirst().reduce(first.rect) { $0.union($1.rect) }.insetBy(dx: -0.004, dy: -0.004)
+        plateTrackMisses = 0
+        let timer = Timer(timeInterval: 0.15, repeats: true) { [weak self] _ in self?.trackPlatesTick() }
+        RunLoop.main.add(timer, forMode: .common)
+        plateTrackTimer = timer
+    }
+
+    private func stopPlateTracking() {
+        plateTrackTimer?.invalidate()
+        plateTrackTimer = nil
+        plateTrackRef = nil
+    }
+
+    private func trackPlatesTick() {
+        guard let overlay = readingOverlay, overlay.isVisible, !ReadingOverlayWindow.platesForRecording().isEmpty,
+              let reference = plateTrackRef else { stopPlateTracking(); return }
+        guard !plateTrackBusy, let frame = source?.latestFrame else { return }
+        plateTrackBusy = true
+        let region = plateTrackRegion
+        plateTrackQueue.async { [weak self] in
+            let match = PlateTracker.gray(frame).map { PlateTracker.match(reference: reference, current: $0, region: region) }
+            DispatchQueue.main.async {
+                guard let self else { return }
+                self.plateTrackBusy = false
+                guard let match, self.plateTrackRef != nil else { return }
+                if match.mad > PlateTracker.goneThreshold {
+                    self.plateTrackMisses += 1
+                    if self.plateTrackMisses >= 2 { self.clearPlates(reason: "content_gone", mad: match.mad) }
+                } else {
+                    self.plateTrackMisses = 0
+                    self.readingOverlay?.setPlateOffset(CGPoint(x: match.dx, y: match.dy))
+                }
+            }
+        }
+    }
+
+    /// Keys of the blocks the current display already covers (a plate, or
+    /// the panel), so a later scan adds only what is new (addendum 3).
+    private var platedKeys: Set<String> = []
+    private var retryCounts: [String: Int] = [:]
+    private var lastPhoneContact: String?
+
+    private func addPlates(for blocks: [ScreenOCR.Block], phoneRect: CGRect?, frame: CGImage) {
+        autoReadBusySince = Date()
+        let generation = inputGeneration
+        let autoGeneration = autoReadGeneration
+        for block in blocks {
+            let key = ReadingTranslationCache.key(block.text)
+            retryCounts[key, default: 0] += 1
+        }
+        autoReadTask = Task { [weak self] in
+            guard let self else { return }
+            var results: [(source: String, translation: String, bounds: CGRect)] = []
+            for block in blocks {
+                if Task.isCancelled { return }
+                let translation = await self.translateReadingBlock(block.text, priority: .autoReading, retryFailed: true)
+                results.append((source: block.text, translation: translation, bounds: block.bounds))
+            }
+            DispatchQueue.main.async {
+                guard self.inputGeneration == generation, self.autoReadGeneration == autoGeneration else { return }
+                self.autoReadBusy = false
+                self.autoReadBusySince = nil
+                let existing = ReadingOverlayWindow.platesForRecording()   // already moved with the content
+                let useful = ReadingPanel.panelBlocks(results)
+                let inputs = useful.map { block -> CoverPlates.Input in
+                    let text = phoneRect.map { PhonePlates.plateText(source: block.source, translation: block.translation,
+                                                                     bounds: block.bounds, phone: $0, contact: self.lastPhoneContact) }
+                        ?? block.translation.trimmingCharacters(in: .whitespacesAndNewlines)
+                    return CoverPlates.Input(source: block.source, text: text, bounds: block.bounds)
+                }
+                let laid = CoverPlates.layout(inputs, occupied: existing.map(\.rect))
+                for plate in laid.plates { self.platedKeys.insert(ReadingTranslationCache.key(plate.source)) }
+                for skipped in laid.skipped { self.platedKeys.insert(ReadingTranslationCache.key(skipped.source)) }
+                guard !laid.plates.isEmpty else { return }
+                let all = existing + laid.plates
+                self.readingOverlay?.showPlates(all, videoSize: CGSize(width: frame.width, height: frame.height))
+                self.startPlateTracking(ocrFrame: frame, plates: all)
+                self.logger.record("reading_plates_added", fields: ["added": laid.plates.count,
+                                                                    "tried": blocks.count, "total": all.count])
+            }
+        }
+    }
+
+    private func clearPlates(reason: String, mad: Double) {
+        stopPlateTracking()
+        readingOverlay?.orderOut(nil)
+        if readingPanelAutoShown { readingPanel?.orderOut(nil); readingPanelAutoShown = false }
+        readingOverlayShown = false
+        autoReadOverlayShown = false
+        autoReadShownTexts = []
+        lastAutoReadFingerprint = ""
+        logger.record("reading_plates_cleared", fields: ["reason": reason, "mad": Int(mad)])
+    }
+
     private func presentReading(_ results: [(source: String, translation: String, bounds: CGRect)],
-                                phoneRect: CGRect? = nil, videoSize: CGSize) {
+                                phoneRect: CGRect? = nil, ocrFrame: CGImage? = nil, videoSize: CGSize) {
         // The phone (addendum 2026-12-01): plates on the phone's screen, the
         // rest in the side panel, never chips and never both.
         if let phone = phoneRect {
@@ -3856,9 +4059,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
                                                               bounds: block.bounds, phone: phone, contact: contact),
                                   bounds: block.bounds)
             }
-            let laid = PhonePlates.layout(inputs, phone: phone)
+            // Note 0022: each plate is anchored on its own bubble (it covers
+            // the bubble's rectangle, same left edge and width). Stacking a
+            // plate "below" put it over the next card; a message that cannot
+            // be anchored goes to the panel rather than to a wrong place.
+            let laid = CoverPlates.layout(inputs.map {
+                CoverPlates.Input(source: $0.source, text: $0.text, bounds: $0.bounds)
+            })
             readingOverlay?.showPlates(laid.plates, videoSize: videoSize)
-            let overflowSources = Set(laid.overflow.map(\.source))
+            startPlateTracking(ocrFrame: ocrFrame, plates: laid.plates)
+            platedKeys = Set(laid.plates.map { ReadingTranslationCache.key($0.source) }
+                             + laid.skipped.map { ReadingTranslationCache.key($0.source) }
+                             + useful.filter { block in !messages.contains { $0.source == block.source } }
+                                .map { ReadingTranslationCache.key($0.source) })
+            retryCounts = [:]
+            lastPhoneContact = contact
+            let overflowSources = Set(laid.skipped.map(\.source))
             let overflow = messages.filter { overflowSources.contains($0.source) }
             if overflow.isEmpty {
                 readingPanel?.orderOut(nil)
@@ -3883,6 +4099,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         }
         let laid = CoverPlates.layout(inputs)
         readingOverlay?.showPlates(laid.plates, videoSize: videoSize)
+        startPlateTracking(ocrFrame: ocrFrame, plates: laid.plates)
+        // Blocks that got no plate because they did not fit or overlap are
+        // not retried; empty translations are (addendum 3).
+        platedKeys = Set(laid.plates.map { ReadingTranslationCache.key($0.source) }
+                         + laid.skipped.map { ReadingTranslationCache.key($0.source) })
+        retryCounts = [:]
+        lastPhoneContact = nil
         var layoutFields = ReadingLayout.layoutFeatures(results.map(\.source))
         layoutFields["kind"] = "menu_cover"
         layoutFields["blocks"] = results.count

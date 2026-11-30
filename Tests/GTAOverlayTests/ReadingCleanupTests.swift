@@ -486,4 +486,29 @@ final class ReadingCleanupTests: XCTestCase {
         XCTAssertTrue(ReadingOverlayWindow.isNearForTest(NSRect(x: 106, y: 100, width: 50, height: 20), NSRect(x: 0, y: 100, width: 100, height: 20), video))
         XCTAssertFalse(ReadingOverlayWindow.isNearForTest(NSRect(x: 600, y: 100, width: 50, height: 20), NSRect(x: 0, y: 100, width: 100, height: 20), video))
     }
+
+    /// Addendum 4 (00:32): every line of a prompt stack, no empty lines.
+    func testAddendum4Prompts() {
+        // TAUNT under TALK: a prompt whether its glyph was read as a symbol or not.
+        XCTAssertEqual(AppDelegate.buttonPromptAction("TAUNT ○", standalone: false), "TAUNT")
+        XCTAssertEqual(AppDelegate.buttonPromptAction("TAUNT Y", standalone: false), "TAUNT")
+        XCTAssertEqual(AppDelegate.buttonPromptAction("TALK 8", standalone: false), "TALK")
+        XCTAssertEqual(AppDelegate.buttonPromptAction("TALK &", standalone: false), "TALK")
+        XCTAssertEqual(AppDelegate.buttonPromptAction("DECLINE C", standalone: false), "DECLINE")
+        // An unknown word next to a real symbol is still a prompt; a name with L2 is not.
+        XCTAssertEqual(AppDelegate.buttonPromptAction("SERENADE ×", standalone: false), "SERENADE")
+        XCTAssertNil(AppDelegate.buttonPromptAction("MANDY (L2)", standalone: false))
+        XCTAssertNil(AppDelegate.buttonPromptAction("BACK ○", standalone: false))
+        XCTAssertEqual(AppDelegate.promptCore("TALK Y"), "TALK")
+        XCTAssertEqual(AppDelegate.promptCore("DECLINE C"), "DECLINE")
+        // Prompt words fixed in the dictionary.
+        XCTAssertEqual(AppDelegate.lookupTermForTest("TAUNT"), "挑発する")
+        XCTAssertEqual(AppDelegate.lookupTermForTest("DROP"), "落とす")
+        XCTAssertEqual(AppDelegate.lookupTermForTest("LOOT"), "奪う")
+        XCTAssertEqual(AppDelegate.lookupTermForTest("PICK UP"), "拾う")
+        XCTAssertEqual(AppDelegate.lookupTermForTest("TALK"), "トーク")
+        XCTAssertEqual(AppDelegate.lookupTermForTest("DECLINE"), "断る")
+        XCTAssertEqual(AppDelegate.lookupTermForTest("PUT DOWN"), "置く")
+        XCTAssertEqual(AppDelegate.lookupTermForTest("CLOSE"), "閉じる")
+    }
 }

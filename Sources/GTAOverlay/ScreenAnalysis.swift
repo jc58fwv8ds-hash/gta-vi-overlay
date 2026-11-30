@@ -103,7 +103,10 @@ enum ScreenAnalysis {
 /// narrow column; from those the phone's area is estimated.
 enum PhoneCues {
     static let headings: Set<String> = ["new messages", "messages", "suggested", "contacts", "recent",
-                                        "favorites", "conversations", "inbox", "chats"]
+                                        "favorites", "conversations", "inbox", "chats",
+                                        // The phone's home screen (addendum 3: not found there,
+                                        // a truck's "BLACK HOLES" was read as 「アホ。」).
+                                        "notifications", "reminders", "calendar", "camera", "gallery"]
 
     static func isPhone(_ blocks: [ScreenOCR.Block]) -> Bool {
         let lines = blocks.flatMap { $0.text.components(separatedBy: "\n") }

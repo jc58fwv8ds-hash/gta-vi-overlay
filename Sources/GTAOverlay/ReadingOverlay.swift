@@ -35,9 +35,18 @@ final class ReadingOverlayWindow: NSPanel {
     // Phone plates (addendum 2026-12-01) mirrored for the recorder.
     private static let platesLock = NSLock()
     private static var mirroredPlates: [PhonePlates.Plate] = []
+    private static var mirroredOffset = CGPoint.zero
     static func platesForRecording() -> [PhonePlates.Plate] {
         platesLock.lock(); defer { platesLock.unlock() }
-        return mirroredPlates
+        return mirroredPlates.map { $0.shifted(mirroredOffset) }
+    }
+
+    /// Moves the plates with what they cover (PlateTracker), normalized.
+    func setPlateOffset(_ offset: CGPoint) {
+        guard offset != labelsView.plateOffset else { return }
+        labelsView.plateOffset = offset
+        labelsView.needsDisplay = true
+        Self.platesLock.lock(); Self.mirroredOffset = offset; Self.platesLock.unlock()
     }
     private static func setPlates(_ plates: [PhonePlates.Plate]) {
         platesLock.lock(); mirroredPlates = plates; platesLock.unlock()
@@ -51,6 +60,8 @@ final class ReadingOverlayWindow: NSPanel {
     func showPlates(_ plates: [PhonePlates.Plate], videoSize: CGSize) {
         labelsView.items = []
         labelsView.plates = plates
+        labelsView.plateOffset = .zero
+        Self.platesLock.lock(); Self.mirroredOffset = .zero; Self.platesLock.unlock()
         labelsView.videoSize = videoSize
         labelsView.needsDisplay = true
         Self.setPlates(plates)
@@ -131,11 +142,13 @@ final class ReadingLabelsView: NSView {
     var obstacleBounds: [CGRect] = []
     var videoSize = CGSize(width: 16, height: 9)
     var plates: [PhonePlates.Plate] = []
+    var plateOffset = CGPoint.zero
     override var isFlipped: Bool { false }
 
     override func draw(_ dirtyRect: NSRect) {
         if !plates.isEmpty {
-            PhonePlates.draw(plates, in: AVMakeRect(aspectRatio: videoSize, insideRect: bounds))
+            PhonePlates.draw(plates.map { $0.shifted(plateOffset) },
+                             in: AVMakeRect(aspectRatio: videoSize, insideRect: bounds))
             return
         }
         guard !items.isEmpty else { return }

@@ -228,4 +228,40 @@ final class ScreenAnalysisTests: XCTestCase {
             .write(to: URL(fileURLWithPath: prefix + "-menu-cover.png"))
         print("COVER \(laid.plates.count) skipped \(laid.skipped.count)")
     }
+
+    /// Addendum 3: tracking, occupied plates, no joining across bubbles.
+    func testAddendum3TrackingAndAnchors() {
+        // Tracker: a patch moved by 4 pixels is found; a blanked one is gone.
+        let w = PlateTracker.width, h = PlateTracker.height
+        var reference = [UInt8](repeating: 40, count: w * h)
+        for y in 30..<60 { for x in 60..<100 { reference[y * w + x] = UInt8((x * 7 + y * 13) % 200 + 40) } }
+        var moved = [UInt8](repeating: 40, count: w * h)
+        for y in 30..<60 { for x in 60..<100 { moved[(y + 2) * w + x + 4] = reference[y * w + x] } }
+        let region = CGRect(x: 60.0 / Double(w), y: 1 - 60.0 / Double(h), width: 40.0 / Double(w), height: 30.0 / Double(h))
+        let match = PlateTracker.match(reference: reference, current: moved, region: region)
+        XCTAssertEqual(match.dx, 4.0 / Double(w), accuracy: 0.0001)
+        XCTAssertEqual(match.dy, -2.0 / Double(h), accuracy: 0.0001)
+        XCTAssertLessThan(match.mad, PlateTracker.goneThreshold)
+        let gone = PlateTracker.match(reference: reference, current: [UInt8](repeating: 200, count: w * h), region: region)
+        XCTAssertGreaterThan(gone.mad, PlateTracker.goneThreshold)
+        // New plates never overlap the ones already shown.
+        let shown = CGRect(x: 0.1, y: 0.5, width: 0.2, height: 0.05)
+        let added = CoverPlates.layout([CoverPlates.Input(source: "a", text: "重なる", bounds: CGRect(x: 0.12, y: 0.51, width: 0.1, height: 0.03)),
+                                        CoverPlates.Input(source: "b", text: "空いている", bounds: CGRect(x: 0.1, y: 0.3, width: 0.12, height: 0.04))],
+                                       scale: 1, occupied: [shown])
+        XCTAssertEqual(added.plates.map(\.source), ["b"])
+        // Separate bubbles are not joined on the phone (00:21:52 case).
+        let phoneLines = [
+            ScreenOCR.Block(text: "Don't clog the toilet", bounds: CGRect(x: 0.26, y: 0.295, width: 0.12, height: 0.026)),
+            ScreenOCR.Block(text: "again", bounds: CGRect(x: 0.26, y: 0.262, width: 0.05, height: 0.026)),
+            ScreenOCR.Block(text: "Get there when I get", bounds: CGRect(x: 0.28, y: 0.208, width: 0.12, height: 0.026)),
+            ScreenOCR.Block(text: "there", bounds: CGRect(x: 0.28, y: 0.176, width: 0.04, height: 0.026)),
+        ]
+        XCTAssertEqual(AppDelegate.phoneBlocks(phoneLines).map(\.text),
+                       ["Don't clog the toilet\nagain", "Get there when I get\nthere"])
+        XCTAssertTrue(PhoneCues.isPhone([ScreenOCR.Block(text: "5 Notifications", bounds: .zero)]))
+        XCTAssertEqual(AppDelegate.lookupTermForTest("MOVE C"), "移動")
+        XCTAssertEqual(AppDelegate.lookupTermForTest("REST"), "休む")
+        XCTAssertEqual(AppDelegate.lookupTermForTest("OBJECTIVE / MINIMAP"), "目標 / ミニマップ")
+    }
 }
