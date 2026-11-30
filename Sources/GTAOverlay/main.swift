@@ -3830,11 +3830,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         let action = tokens.joined(separator: " ")
         let letters = action.filter(\.isLetter)
         guard letters.count >= 3, letters == letters.uppercased() else { return nil }
-        // A real button glyph makes it a contextual prompt even when
-        // the word is also a menu navigation label (addendum 8: the
-        // phone's SELECT ✕ and EXIT ○ were rejected as navigation, so
-        // only REMINDERS earned a chip).
-        guard !navigationLabels.contains(action.lowercased()) || symbol else { return nil }
+        // SELECT and EXIT are the exception (addendum 8): beside a real
+        // glyph on the phone they are the primary actions, and this
+        // morning only REMINDERS earned a chip. The other navigation
+        // labels stay excluded even with a glyph (2352 P0-6, addendum 4:
+        // "SEND ×" and "BACK ○" are menu traversal, not prompts).
+        guard !navigationLabels.contains(action.lowercased())
+                || (symbol && ["select", "exit"].contains(action.lowercased())) else { return nil }
         // A known action verb, or any action next to a real button symbol,
         // or a word the dictionary knows as a prompt (TAUNT, LOOT, ...).
         let known = promptVerbs.contains(verb) || readingTerms[action.lowercased()] != nil

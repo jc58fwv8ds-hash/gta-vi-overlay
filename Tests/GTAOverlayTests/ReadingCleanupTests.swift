@@ -353,9 +353,9 @@ final class ReadingCleanupTests: XCTestCase {
         let data = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
             .deletingLastPathComponent().appendingPathComponent("data")
         let pairs = PlamoTranslator.loadFewShot(from: data.appendingPathComponent("fewshot.json"))
-        XCTAssertEqual(pairs.count, 156)   // 58 pairs at 1025, +2 at 2352 P1-9, +18 at addendum 7
+        XCTAssertEqual(pairs.count, 158)   // 58 pairs at 1025, +2 at 2352 P1-9, +18 at addendum 7, +1 at addendum 8
         XCTAssertEqual(pairs.first?["content"], "Manager: Please, no... don't do this to me!")
-        XCTAssertEqual(pairs.last?["content"], "ああ。女の子はみんな夢中なんだよ。")
+        XCTAssertEqual(pairs.last?["content"], "スキューバ一式、船に置いてきたぜ。いい狩りをな！")
         // The synced copy the app reads is the same file.
         XCTAssertEqual(PlamoTranslator.fewShotExamples, pairs)
 
@@ -500,6 +500,10 @@ final class ReadingCleanupTests: XCTestCase {
         XCTAssertEqual(AppDelegate.buttonPromptAction("SERENADE ×", standalone: false), "SERENADE")
         XCTAssertNil(AppDelegate.buttonPromptAction("MANDY (L2)", standalone: false))
         XCTAssertNil(AppDelegate.buttonPromptAction("BACK ○", standalone: false))
+        // Addendum 8: on the phone, SELECT/EXIT beside real glyphs are prompts.
+        XCTAssertEqual(AppDelegate.buttonPromptAction("SELECT ✕", standalone: false), "SELECT")
+        XCTAssertEqual(AppDelegate.buttonPromptAction("EXIT ○", standalone: false), "EXIT")
+        XCTAssertNil(AppDelegate.buttonPromptAction("SELECT", standalone: false))
         XCTAssertEqual(AppDelegate.promptCore("TALK Y"), "TALK")
         XCTAssertEqual(AppDelegate.promptCore("DECLINE C"), "DECLINE")
         // Prompt words fixed in the dictionary.
