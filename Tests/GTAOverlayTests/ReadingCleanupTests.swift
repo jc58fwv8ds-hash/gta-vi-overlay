@@ -621,4 +621,51 @@ final class ReadingCleanupTests: XCTestCase {
         XCTAssertTrue(ReadingRules.current.priorities.contains("辞書"))
         XCTAssertEqual(AppDelegate.lookupTermForTest("Poverty Flippers"), "ポバティ・フリッパーズ")
     }
+
+    /// Addendum 10 (2026-12-02 (Wed) evening): the phone display.
+    func testAddendum10Phone() {
+        // Separator and contact-header shapes.
+        XCTAssertTrue(AppDelegate.isPhoneSeparator("New message"))
+        XCTAssertTrue(AppDelegate.isPhoneSeparator("New message:"))
+        XCTAssertFalse(AppDelegate.isPhoneSeparator("A new message from Cal"))
+        XCTAssertTrue(AppDelegate.isContactHeaderLine("Lucia (Yolanda phone)"))
+        XCTAssertTrue(AppDelegate.isContactHeaderLine("Mandy"))
+        XCTAssertFalse(AppDelegate.isContactHeaderLine("Jason called me"))
+        XCTAssertFalse(AppDelegate.isContactHeaderLine("Outside living better than"))
+        XCTAssertFalse(AppDelegate.isContactHeaderLine("PERSON unlike you. Just"))
+        // A contact header glued to a message splits off as its own block.
+        let glued = AppDelegate.phoneBlocks([
+            ScreenOCR.Block(text: "Lucia (Yolanda phone)\nOutside living better than\nmost people I know",
+                            bounds: CGRect(x: 0.40, y: 0.55, width: 0.16, height: 0.075))])
+        XCTAssertEqual(glued.map(\.text), ["Lucia (Yolanda phone)",
+                                           "Outside living better than\nmost people I know"])
+        // A separator line inside a message block is removed.
+        let withSeparator = AppDelegate.phoneBlocks([
+            ScreenOCR.Block(text: "New message\nMe again. Can't wait to get\ntf out of here!!!",
+                            bounds: CGRect(x: 0.40, y: 0.45, width: 0.16, height: 0.075))])
+        XCTAssertEqual(withSeparator.map(\.text), ["Me again. Can't wait to get\ntf out of here!!!"])
+        // A bubble cut in two that resumes in emphasis caps is one
+        // bubble again (Mandy, live 2026-12-02 (Wed)).
+        let cut = AppDelegate.phoneBlocks([
+            ScreenOCR.Block(text: "You think you're a nice guy\nbecause you do the bare\nminimum but you're actually\nan insecure evil weirdo. If\nyou weren't such a loser I'd\ncut all your fingers off so\nI'm a GOOD",
+                            bounds: CGRect(x: 0.40, y: 0.42, width: 0.16, height: 0.20)),
+            ScreenOCR.Block(text: "PERSON unlike you. Just\nlet it go. You already lost\nme",
+                            bounds: CGRect(x: 0.40, y: 0.345, width: 0.16, height: 0.07))])
+        XCTAssertEqual(cut.count, 1)
+        XCTAssertTrue(cut[0].text.contains("PERSON unlike you."))
+        XCTAssertTrue(cut[0].text.hasSuffix("me"))
+        // Two real bubbles a full line apart stay two.
+        let two = AppDelegate.phoneBlocks([
+            ScreenOCR.Block(text: "See you at the gym",
+                            bounds: CGRect(x: 0.40, y: 0.55, width: 0.16, height: 0.025)),
+            ScreenOCR.Block(text: "Bring the thing tomorrow morning",
+                            bounds: CGRect(x: 0.40, y: 0.475, width: 0.16, height: 0.025))])
+        XCTAssertEqual(two.count, 2)
+        // Translation residue: a trailing source scrap is dropped;
+        // a clean translation is untouched.
+        XCTAssertEqual(AppDelegate.cleanReadingTranslation("お前とは違う人間だ。もういい。\nme"),
+                       "お前とは違う人間だ。もういい。")
+        XCTAssertEqual(AppDelegate.cleanReadingTranslation("ピニャ・コラーダ ($14)"), "ピニャ・コラーダ ($14)")
+        XCTAssertEqual(AppDelegate.cleanReadingTranslation("了解。"), "了解。")
+    }
 }

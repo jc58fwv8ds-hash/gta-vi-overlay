@@ -298,13 +298,54 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     static func phoneBlocks(_ blocks: [ScreenOCR.Block]) -> [ScreenOCR.Block] {
         // Control row out.
         var list = blocks.filter { !isControlLabelBlock($0.text) }
+        // Addendum 10: a separator line ("New message") inside a
+        // multi-line block is UI chrome the OCR glued to a message:
+        // its fixed translation came back glued onto the message's
+        // own. Out at line level. A separator standing as its own
+        // block stays (addendum 6 keeps it apart as a heading); the
+        // phone branch now refuses it as contact and as a message.
+        list = list.compactMap { block in
+            let lines = block.text.components(separatedBy: "\n")
+            guard lines.count >= 2 else { return block }
+            let kept = lines.filter { !isPhoneSeparator($0) }
+            guard kept.count != lines.count else { return block }
+            guard !kept.isEmpty else { return nil }
+            return ScreenOCR.Block(text: kept.joined(separator: "\n"), bounds: block.bounds)
+        }
+        // Addendum 10: a contact header line glued to the top of a
+        // message block ("Lucia (Yolanda phone)" over "Outside living
+        // better than...") becomes its own block, so the phone branch
+        // can treat it as the heading it is instead of translating it
+        // as part of the message.
+        list = list.flatMap { block -> [ScreenOCR.Block] in
+            let lines = block.text.components(separatedBy: "\n")
+                .filter { !$0.trimmingCharacters(in: .whitespaces).isEmpty }
+            // Only a header over a whole message: a list row (name +
+            // one preview line) keeps its name, and a block holding a
+            // later name line is a list the name split below owns.
+            guard lines.count >= 3, isContactHeaderLine(lines[0]),
+                  !lines.dropFirst().contains(where: { Self.isNameFragment($0) }) else { return [block] }
+            let step = block.bounds.height / CGFloat(lines.count)
+            let head = ScreenOCR.Block(text: lines[0], bounds: CGRect(x: block.bounds.minX,
+                y: block.bounds.maxY - step, width: block.bounds.width, height: step))
+            let rest = ScreenOCR.Block(text: lines.dropFirst().joined(separator: "\n"),
+                bounds: CGRect(x: block.bounds.minX, y: block.bounds.minY,
+                               width: block.bounds.width, height: block.bounds.height - step))
+            return [head, rest]
+        }
         // Split at a name line that is not the first line.
         list = list.flatMap { block -> [ScreenOCR.Block] in
             let lines = block.text.components(separatedBy: "\n").filter { !$0.trimmingCharacters(in: .whitespaces).isEmpty }
             guard lines.count >= 3 else { return [block] }
             var groups: [[String]] = []
             for (index, line) in lines.enumerated() {
-                if index > 0, ReadingLayout.looksLikeName(line), groups.last.map({ $0.count >= 2 }) ?? false {
+                // Addendum 10: the split needs a strict name (every
+                // word capitalised or a connector) or a name with a
+                // parenthetical. The loose test also split on sentence
+                // fragments ("Work for you", "I'm a GOOD"), which
+                // broke both list blocks and cut bubbles apart.
+                if index > 0, Self.isNameFragment(line) || (ReadingLayout.looksLikeName(line) && line.contains("(")),
+                   groups.last.map({ $0.count >= 2 }) ?? false {
                     groups.append([line])
                 } else if groups.isEmpty {
                     groups.append([line])
@@ -355,7 +396,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
                 // pieces must be name fragments, so a heading can never
                 // absorb the sentence under it this way.
                 let nameJoin = Self.isNameFragment(last.text) && Self.isNameFragment(block.text) && gapOK
-                if sentenceJoin || nameJoin {
+                // Addendum 10: a bubble the OCR cut in two does not
+                // always resume in lowercase — emphasis caps resume
+                // capitalised ("...I'm a GOOD" / "PERSON unlike you...",
+                // live 2026-12-02 (Wed): the tail was exiled to the side
+                // panel). When the upper part ends mid-sentence and the
+                // gap is a line gap, it is one bubble whatever case it
+                // resumes in; headings and names never join this way.
+                let lowerIsHeading = (block.text.components(separatedBy: "\n").count == 1
+                    && (Self.isContactHeaderLine(block.text) || ReadingLayout.looksLikeName(block.text)))
+                    || Self.isNameFragment(block.text.components(separatedBy: "\n").first ?? "")
+                let continuationJoin = !lastIsHeading && !lowerIsHeading
+                    && (lastLine.last.map { !".!?…:".contains($0) } ?? false) && gapOK
+                if sentenceJoin || nameJoin || continuationJoin {
                     merged[merged.count - 1] = ScreenOCR.Block(text: last.text + "\n" + block.text,
                                                                bounds: last.bounds.union(block.bounds))
                     continue
@@ -397,6 +450,39 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
                 return word.allSatisfy { $0.isLetter || $0 == "'" || $0 == "’" || $0 == "-" || $0 == "." }
             }
         }
+    }
+
+    /// A chat separator line ("New message"): UI chrome, never message
+    /// content and never the contact (addendum 10).
+    static func isPhoneSeparator(_ line: String) -> Bool {
+        let t = cleanReadingLine(line).lowercased()
+            .trimmingCharacters(in: CharacterSet(charactersIn: " :\u{FF1A}\u{30FB}-\u{2014}"))
+        return t == "new message" || t == "new messages"
+    }
+
+    /// A contact header line standing over a message ("Lucia (Yolanda
+    /// phone)", "Mandy"): name-shaped — capitalised words and name
+    /// connectors only, or a name with a parenthetical suffix — and
+    /// never a sentence ("Jason called me" has lowercase verbs and is
+    /// content) (addendum 10).
+    static func isContactHeaderLine(_ line: String) -> Bool {
+        let t = line.trimmingCharacters(in: .whitespaces)
+        guard !t.isEmpty, t.count <= 40, let last = t.last, !".!?\u{2026}".contains(last) else { return false }
+        let words = t.split(separator: " ").map(String.init)
+        guard (1...7).contains(words.count) else { return false }
+        let connectors: Set<String> = ["de", "la", "del", "el", "los", "las", "y", "of", "the", "di", "da"]
+        func nameWord(_ w: String) -> Bool {
+            let s = w.trimmingCharacters(in: CharacterSet(charactersIn: "()"))
+            if connectors.contains(s.lowercased()) { return true }
+            guard let f = s.first, f.isUppercase else { return false }
+            return s.allSatisfy { $0.isLetter || $0 == "'" || $0 == "\u{2019}" || $0 == "-" || $0 == "." }
+        }
+        if t.contains("(") {
+            let head = t.components(separatedBy: "(")[0].trimmingCharacters(in: .whitespaces)
+            let headWords = head.split(separator: " ").map(String.init)
+            return !headWords.isEmpty && headWords.allSatisfy(nameWord)
+        }
+        return words.allSatisfy(nameWord)
     }
 
     /// Blocks worth reading on a non-book screen (note 2352 P1-7, P1-8):
@@ -2761,7 +2847,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         guard overlaysActive else { return }
         // Addendum 5: while gameplay prompts are on screen, the prompt scan
         // has the screen OCR to itself (LIFT / LOWER switch in about a second).
-        if Date().timeIntervalSince(promptSeenAt) < 3 { return }
+        // Addendum 10: a menu / map screen keeps its prompts up the whole
+        // time it is open, so the deferral starved its auto read entirely —
+        // the map's tooltip card was never read on 2026-12-02 (Wed) while
+        // RECENTER / 2D VIEW kept promptSeenAt fresh. Menu screens are the
+        // reading path's own territory; the deferral is for gameplay only.
+        if Date().timeIntervalSince(promptSeenAt) < 3, !menuScreenActive { return }
         // Watchdog: a translation task that never finishes would wedge
         // autoReadBusy forever and freeze whatever chips are on screen.
         if autoReadBusy, let since = autoReadBusySince,
@@ -3021,7 +3112,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
                             } else {
                                 self.bookReader?.orderOut(nil)
                                 self.presentReading(results, phoneRect: screen.phoneRect, ocrFrame: frame,
-                                                    gameplay: !screen.phone && Self.isGameplayScreen(blocks),
+                                                    gameplay: !screen.phone && !self.menuScreenActive && Self.isGameplayScreen(blocks),
                                                     videoSize: CGSize(width: CGFloat(frame.width),
                                                                                height: CGFloat(frame.height)))
                                 self.readingPanelAutoShown = true
@@ -3585,6 +3676,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private func clearReadingDisplay(reason: String) {
         readingShownFingerprint = ""
         autoReadShownFingerprint = ""
+        // A cleared phone display must be showable again while the
+        // phone is still up (addendum 10).
+        phoneShownKeys = []
+        phoneShownBounds = [:]
         if readingPanelAutoShown {
             readingPanel?.orderOut(nil)
             readingPanelAutoShown = false
@@ -3680,6 +3775,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             logger.record("reading_ttl_cleared", fields: [:])
             readingShownFingerprint = ""
             autoReadShownFingerprint = ""
+            phoneShownKeys = []
+            phoneShownBounds = [:]
             readingMismatchCount = 0
             if readingPanelAutoShown {
                 readingPanel?.orderOut(nil)
@@ -4139,7 +4236,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         // translations of 128 distinct blocks in two minutes — and the
         // wording changed between passes (three versions of one block).
         // A retry (addendum 3) skips a remembered failure, not a translation.
-        if let cached = Self.readingCache.value(for: text), !(retryFailed && cached.isEmpty) { return cached }
+        if let cached = Self.readingCache.value(for: text), !(retryFailed && cached.isEmpty) {
+            return Self.cleanReadingTranslation(cached)
+        }
         // Note 0746: the work's atmosphere, characters, first-person rule,
         // tone and engine ride along with every reading translation.
         // Book / magazine pages may go to Gemma (engine setting).
@@ -4163,6 +4262,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             }
             logger.record("reading_gemma_rescue", fields: ["ok": !result.isEmpty, "chars": text.count])
         }
+        // Addendum 10: a translation that ends in a scrap of the
+        // source the model echoed instead of translating (the Mandy
+        // message ended "...dakara.\nme" in Japanese + "me", live
+        // 2026-12-02 (Wed)) loses the scrap here, once, so the
+        // cached value is clean too.
+        result = Self.cleanReadingTranslation(result)
         logger.record("reading_engine_timing", fields: [
             "engine": prompt.engine.rawValue, "ms": Int(Date().timeIntervalSince(started) * 1000),
             "chars": text.count, "book": book])
@@ -4249,6 +4354,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private var platedKeys: Set<String> = []
     private var retryCounts: [String: Int] = [:]
     private var lastPhoneContact: String?
+    /// Bounds the phone's messages were last shown at, by memory key
+    /// (addendum 10): a hand-held phone drifts, and a drift past the
+    /// tolerance re-lays the same translations at the new bounds.
+    private var phoneShownBounds: [String: CGRect] = [:]
 
     private func addPlates(for blocks: [ScreenOCR.Block], phoneRect: CGRect?, frame: CGImage) {
         autoReadBusySince = Date()
@@ -4284,7 +4393,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
                 guard !laid.plates.isEmpty else { return }
                 let all = existing + laid.plates
                 self.readingOverlay?.showPlates(all, videoSize: CGSize(width: frame.width, height: frame.height))
-                self.startPlateTracking(ocrFrame: frame, plates: all)
+                // Addendum 10: added plates are not pixel-tracked
+                // either (see presentReading's phone branch).
+                self.stopPlateTracking()
                 self.logger.record("reading_plates_added", fields: ["added": laid.plates.count,
                                                                     "tried": blocks.count, "total": all.count])
             }
@@ -4298,10 +4409,32 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     /// no plate trickling in later). Every message ends as a plate or in
     /// the panel; one that cannot is logged with the reason.
     private func reconcilePhone(_ messages: [ScreenOCR.Block], phone: CGRect, frame: CGImage) {
+        // The phone is revalidated by this very call: stamp it, so the
+        // health tick's 15-second TTL measures silence of the checks,
+        // not the age of some earlier display (addendum 10: a fresh
+        // phone display was TTL-cleared in its first second on
+        // 2026-12-02 (Wed) because nothing on the phone path stamped
+        // this clock).
+        lastReadingValidationAt = Date()
         let keys = messages.map { phoneMemoryKey(for: $0.text) ?? ReadingTranslationCache.key($0.text) }
-        if Set(keys) == Set(phoneShownKeys), plateTrackRef != nil {
-            autoReadBusy = false; autoReadBusySince = nil
-            return
+        if Set(keys) == Set(phoneShownKeys), readingOverlayShown {
+            // Same messages: the display stands — unless the phone
+            // drifted in the hand and the plates no longer sit on
+            // their bubbles, in which case the same translations are
+            // laid out again at the new bounds (addendum 10; this is
+            // what the pixel tracker used to attempt, without its
+            // false "content gone" verdicts).
+            let drifted = messages.contains { block in
+                guard let shown = phoneShownBounds[phoneMemoryKey(for: block.text)
+                        ?? ReadingTranslationCache.key(block.text)] else { return false }
+                return abs(shown.midX - block.bounds.midX) > 0.012
+                    || abs(shown.midY - block.bounds.midY) > 0.012
+                    || abs(shown.width - block.bounds.width) > 0.02
+            }
+            if !drifted {
+                autoReadBusy = false; autoReadBusySince = nil
+                return
+            }
         }
         // A piece lying over a message already known (the OCR cut the bubble
         // elsewhere this time) belongs to it: not translated on its own.
@@ -4392,6 +4525,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         presentReading(results, phoneRect: phone, ocrFrame: frame,
                        videoSize: CGSize(width: frame.width, height: frame.height))
         phoneShownKeys = grouped.map(\.key)
+        phoneShownBounds = Dictionary(uniqueKeysWithValues: grouped.map { ($0.key, $0.bounds) })
+        // Revalidation compares the live screen against what is
+        // shown; on the phone path nothing set this fingerprint, so
+        // a phone display could only ever die by the TTL (addendum 10).
+        readingShownFingerprint = messages
+            .flatMap { Self.fingerprintUnits(text: $0.text, bounds: $0.bounds) }
+            .joined(separator: "\n")
         readingOverlayShown = true
         autoReadOverlayShown = true
         readingPanelAutoShown = readingPanel?.isVisible ?? false
@@ -4402,6 +4542,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private func clearPlates(reason: String, mad: Double) {
         stopPlateTracking()
         phoneShownKeys = []
+        phoneShownBounds = [:]
         readingOverlay?.orderOut(nil)
         if readingPanelAutoShown { readingPanel?.orderOut(nil); readingPanelAutoShown = false }
         readingOverlayShown = false
@@ -4423,11 +4564,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             let useful = ReadingPanel.panelBlocks(results)
             let heading = useful.filter { block in
                 !block.source.contains("\n") && ReadingLayout.looksLikeName(block.source)
+                    && !Self.isPhoneSeparator(block.source)
             }.max { $0.bounds.maxY < $1.bounds.maxY }
             let contact = heading.flatMap { $0.bounds.maxY >= phone.maxY - phone.height * 0.35 ? $0.translation : nil }
             let messages = useful.filter { block in
                 !(block.source == heading?.source && block.bounds == heading?.bounds)
                     && !(!block.source.contains("\n") && ReadingLayout.looksLikeName(block.source))
+                    && !Self.isPhoneSeparator(block.source)
             }
             let inputs = messages.map { block in
                 PhonePlates.Input(source: block.source,
@@ -4447,7 +4590,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
                 CoverPlates.Input(source: $0.source, text: $0.text, bounds: $0.bounds)
             })
             readingOverlay?.showPlates(laid.plates, videoSize: videoSize)
-            startPlateTracking(ocrFrame: ocrFrame, plates: laid.plates)
+            // Addendum 10: no pixel tracking for the phone either.
+            // The hand-held phone scene is a live 3D picture (water,
+            // idle animation), so the tracked region's mean difference
+            // sat over the gone threshold (mad 46-142 against 30) and
+            // the plates were cleared seconds after they appeared, all
+            // evening on 2026-12-02 (Wed). The menu got this fix in
+            // addendum 9; the phone's lifetime is owned the same way:
+            // reconcilePhone revalidates the screen on every check
+            // and the 15-second TTL is the backstop.
+            stopPlateTracking()
             platedKeys = Set(laid.plates.map { ReadingTranslationCache.key($0.source) }
                              + laid.skipped.map { ReadingTranslationCache.key($0.source) }
                              + useful.filter { block in !messages.contains { $0.source == block.source } }
@@ -4722,6 +4874,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     /// dropped when it is not a word ("1 Help", "Wi Settings",
     /// "m Game", "• Store", "[6] Photo Studio"). An all-hint line
     /// becomes empty and is skipped.
+    /// Drops trailing lines of a reading translation that are pure
+    /// source-language residue — a lone English word or two the model
+    /// echoed instead of translating — when the rest is Japanese
+    /// (addendum 10).
+    static func cleanReadingTranslation(_ translation: String) -> String {
+        func isJapanese(_ s: String) -> Bool {
+            s.unicodeScalars.contains { (0x3040...0x30FF).contains($0.value) || (0x4E00...0x9FFF).contains($0.value) }
+        }
+        var lines = translation.components(separatedBy: "\n")
+        while lines.count >= 2, let last = lines.last {
+            let t = last.trimmingCharacters(in: .whitespaces)
+            let words = t.split(whereSeparator: { $0 == " " || $0 == "\u{3000}" }).count
+            guard !t.isEmpty, !isJapanese(t), t.count <= 14, words <= 4,
+                  lines.dropLast().contains(where: isJapanese) else { break }
+            lines.removeLast()
+        }
+        return lines.joined(separator: "\n")
+    }
+
     static func cleanReadingLine(_ line: String) -> String {
         // Known OCR misreads first (note 1035 A3).
         var tokens = OCRFixes.apply(line).trimmingCharacters(in: .whitespaces)
