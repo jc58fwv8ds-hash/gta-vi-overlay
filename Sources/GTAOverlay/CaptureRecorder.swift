@@ -209,6 +209,17 @@ final class CaptureRecorder {
         try queue.sync {
             guard state == .idle else { throw RecorderError.alreadyRecording }
             let writer = try AVAssetWriter(outputURL: url, fileType: .mp4)
+            // Addendum 18 (2026-12-02 (Wed)): write a fragmented
+            // MP4. A plain MP4 only gains its index (moov) when
+            // the writer finishes, so a process that dies mid-
+            // recording — the 22:11 crash, or a restart for an
+            // update — takes the whole take with it: the 21:53
+            // recording lost its prison-pickup cutscene that way
+            // (1.7 GB of frames, no moov, unplayable). With a
+            // five-second fragment interval the file on disk is
+            // valid up to the last completed fragment no matter
+            // how the process ends.
+            writer.movieFragmentInterval = CMTime(seconds: 5, preferredTimescale: 600)
             // Quality first: High-profile H.264 with the bit rate scaled to
             // the captured pixel count (40 Mbps at 1080p, up to 100 Mbps at
             // 4K) and explicit BT.709 color tags, so players do not
