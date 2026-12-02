@@ -684,4 +684,28 @@ final class ReadingCleanupTests: XCTestCase {
         XCTAssertFalse(AppDelegate.isPromptShaped("Kenton: Get to it, eh? All the riches of the world"))
         XCTAssertFalse(AppDelegate.isPromptShaped("Jason: Can't be mad at that."))
     }
+
+    // Addendum 15 (2026-12-02 (Wed)): a sentence tail that looks
+    // like a name ("Kenny.") stays with its bubble — inside one
+    // OCR block and across two (recording 214221, Brian's message:
+    // the tail was exiled to the side panel as 「ケニー。」).
+    func testAddendum15PhoneTail() {
+        let inOne = AppDelegate.phoneBlocks([
+            ScreenOCR.Block(text: "One more thing, left your\npay for those packages and\nthat Mandy and Arnold\nbusiness in your mailbox.\nLmk how it goes with\nKenny.",
+                            bounds: CGRect(x: 0.40, y: 0.42, width: 0.16, height: 0.15))])
+        XCTAssertEqual(inOne.count, 1)
+        XCTAssertTrue(inOne[0].text.hasSuffix("Kenny."))
+        let inTwo = AppDelegate.phoneBlocks([
+            ScreenOCR.Block(text: "One more thing, left your\npay for those packages and\nthat Mandy and Arnold\nbusiness in your mailbox.\nLmk how it goes with",
+                            bounds: CGRect(x: 0.40, y: 0.42, width: 0.16, height: 0.125)),
+            ScreenOCR.Block(text: "Kenny.",
+                            bounds: CGRect(x: 0.40, y: 0.402, width: 0.16, height: 0.0125))])
+        XCTAssertEqual(inTwo.count, 1)
+        XCTAssertTrue(inTwo[0].text.hasSuffix("Kenny."))
+        // A real name heading still splits a message block.
+        let list = AppDelegate.phoneBlocks([
+            ScreenOCR.Block(text: "First line of a long\nmessage that keeps going\nBrian\nSecond message starts",
+                            bounds: CGRect(x: 0.40, y: 0.42, width: 0.16, height: 0.10))])
+        XCTAssertEqual(list.count, 2)
+    }
 }

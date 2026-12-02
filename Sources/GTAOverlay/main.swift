@@ -339,12 +339,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             guard lines.count >= 3 else { return [block] }
             var groups: [[String]] = []
             for (index, line) in lines.enumerated() {
+                // Addendum 15: a line that ENDS a sentence is the tail
+                // of the message above, never a name heading —
+                // "Lmk how it goes with" + "Kenny." split because
+                // isNameFragment allows the period, and the tail was
+                // exiled to the side panel alone (recording 214221,
+                // Brian's message). A name heading carries no
+                // terminal punctuation.
+                let prevEndsSentence = groups.last?.last.map {
+                    $0.trimmingCharacters(in: .whitespaces).last.map { ".!?…".contains($0) } ?? true
+                } ?? true
+                let sentenceTail = !prevEndsSentence
+                    && (line.trimmingCharacters(in: .whitespaces).last.map { ".!?…".contains($0) } ?? false)
                 // Addendum 10: the split needs a strict name (every
                 // word capitalised or a connector) or a name with a
                 // parenthetical. The loose test also split on sentence
                 // fragments ("Work for you", "I'm a GOOD"), which
                 // broke both list blocks and cut bubbles apart.
-                if index > 0, Self.isNameFragment(line) || (ReadingLayout.looksLikeName(line) && line.contains("(")),
+                if index > 0, !sentenceTail, Self.isNameFragment(line) || (ReadingLayout.looksLikeName(line) && line.contains("(")),
                    groups.last.map({ $0.count >= 2 }) ?? false {
                     groups.append([line])
                 } else if groups.isEmpty {
@@ -406,7 +418,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
                 let lowerIsHeading = (block.text.components(separatedBy: "\n").count == 1
                     && (Self.isContactHeaderLine(block.text) || ReadingLayout.looksLikeName(block.text)))
                     || Self.isNameFragment(block.text.components(separatedBy: "\n").first ?? "")
-                let continuationJoin = !lastIsHeading && !lowerIsHeading
+                // Addendum 15: the same sentence tail arriving as its
+                // own OCR block ("Kenny." under "Lmk how it goes
+                // with") reads as a name to the heading test above;
+                // a short block that ends a sentence the block above
+                // left unfinished is a tail, not a heading.
+                let tailWords = block.text.split(whereSeparator: { $0 == " " || $0 == "\n" }).count
+                let sentenceTailBlock = tailWords <= 3
+                    && (block.text.trimmingCharacters(in: .whitespaces).last.map { ".!?…".contains($0) } ?? false)
+                    && (lastLine.last.map { !".!?…:".contains($0) } ?? false)
+                let continuationJoin = !lastIsHeading && (!lowerIsHeading || sentenceTailBlock)
                     && (lastLine.last.map { !".!?…:".contains($0) } ?? false) && gapOK
                 if sentenceJoin || nameJoin || continuationJoin {
                     merged[merged.count - 1] = ScreenOCR.Block(text: last.text + "\n" + block.text,
