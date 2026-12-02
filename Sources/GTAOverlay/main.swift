@@ -3257,8 +3257,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             // sitting above the subtitle line; whatever the subtitle
             // pipeline is already showing is excluded so dialogue is
             // never translated twice.
+            // Addendum 13 (2026-12-02): the top edge threshold drops
+            // from 0.82 to 0.60 — tutorial notifications sit lower
+            // (top edge 0.63–0.72, recording 004859 at 394 s) and were
+            // never watched (addendum 7 item 6). The minY floor and
+            // the instruction-shape test stay as the guards.
             let topBlocks = blocks.filter {
-                $0.bounds.maxY >= 0.82 && $0.bounds.minY >= 0.58
+                $0.bounds.maxY >= 0.60 && $0.bounds.minY >= 0.58
                     && $0.bounds.minX <= 0.55
                     && Self.looksLikeInstruction($0.text)
                     && !Self.matchesSubtitleLines($0.text, subtitleLines)
