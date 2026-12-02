@@ -722,4 +722,41 @@ final class ReadingCleanupTests: XCTestCase {
         XCTAssertFalse(AppDelegate.isNoiseBlock("ELITE"))
         XCTAssertFalse(AppDelegate.isNoiseBlock("CHAPTER 1\nCOMING HOME"))
     }
+
+    // Addendum 19 (2026-12-02 (Wed)): the floating message card from
+    // the bar cutscene (recording 215935) — a known character's name
+    // over a sentence, mid-screen — is detected; signage, strangers
+    // and the subtitle band are not.
+    func testAddendum19MessageCard() {
+        let card = AppDelegate.messageCardBlocks([
+            ScreenOCR.Block(text: "Lucia\nHey babe! This my new number\n– Lucia Caminos.",
+                            bounds: CGRect(x: 0.36, y: 0.44, width: 0.28, height: 0.12))])
+        XCTAssertEqual(card.count, 2)
+        XCTAssertEqual(card[0].text, "Lucia")
+        XCTAssertEqual(card[1].text, "Hey babe! This my new number")
+        // Two-block form: the name stands alone over the body.
+        let split = AppDelegate.messageCardBlocks([
+            ScreenOCR.Block(text: "Lucia",
+                            bounds: CGRect(x: 0.37, y: 0.545, width: 0.10, height: 0.03)),
+            ScreenOCR.Block(text: "Hey babe! This my new number",
+                            bounds: CGRect(x: 0.36, y: 0.47, width: 0.28, height: 0.06))])
+        XCTAssertEqual(split.count, 2)
+        XCTAssertEqual(split[1].text, "Hey babe! This my new number")
+        // An unknown name is not a card.
+        XCTAssertTrue(AppDelegate.messageCardBlocks([
+            ScreenOCR.Block(text: "Stranger\nHey babe! This my new number",
+                            bounds: CGRect(x: 0.36, y: 0.44, width: 0.28, height: 0.12))]).isEmpty)
+        // Bar signage with a sentence under it is not a card.
+        XCTAssertTrue(AppDelegate.messageCardBlocks([
+            ScreenOCR.Block(text: "RUSTY ANCHOR\nCold beer here tonight",
+                            bounds: CGRect(x: 0.36, y: 0.44, width: 0.28, height: 0.12))]).isEmpty)
+        // The same shape down in the subtitle band is dialogue's job.
+        XCTAssertTrue(AppDelegate.messageCardBlocks([
+            ScreenOCR.Block(text: "Lucia\nHey babe! This my new number",
+                            bounds: CGRect(x: 0.36, y: 0.05, width: 0.28, height: 0.12))]).isEmpty)
+        // A two-word body is not a message.
+        XCTAssertTrue(AppDelegate.messageCardBlocks([
+            ScreenOCR.Block(text: "Lucia\nHey babe!",
+                            bounds: CGRect(x: 0.36, y: 0.44, width: 0.28, height: 0.08))]).isEmpty)
+    }
 }

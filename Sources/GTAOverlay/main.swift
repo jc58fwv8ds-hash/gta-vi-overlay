@@ -3396,6 +3396,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             }.filter { choice in
                 !(topBlocks + promptBlocks).contains { $0.bounds.intersects(choice.bounds) }
             }
+            // Addendum 19: a floating message card (see
+            // messageCardBlocks). Only the body is checked against the
+            // subtitle lines — the bare name header would match any
+            // dialogue line the character speaks.
+            let rawCard = Self.messageCardBlocks(blocks)
+            let cardBlocks = (rawCard.count == 2
+                && !Self.matchesSubtitleLines(rawCard[1].text, subtitleLines)) ? rawCard : []
             let subtitleExcluded = blocks.filter {
                 Self.looksLikeInstruction($0.text)
                     && Self.matchesSubtitleLines($0.text, subtitleLines)
@@ -3437,6 +3444,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
                 if promptsSeen { self.promptSeenAt = Date() }
                 self.handleInstructionCandidate(blocks: candidates,
                                                 videoSize: videoSize)
+                self.handleMessageCard(blocks: cardBlocks, videoSize: videoSize)
             }
         }
     }
@@ -3684,6 +3692,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     /// (user report, 2026-11-28 (Sat), third report of lingering
     /// menu translations).
     private var readingShownFingerprint = ""
+    /// Addendum 19: the floating message card currently plated, if any
+    /// (normalized body key), plus its two-sighting stability state.
+    private var messageCardShownKey = ""
+    private var messageCardCandidateKey = ""
+    private var messageCardCandidateCount = 0
+    private var messageCardBusy = false
     private var readingMismatchCount = 0
     /// When the current instruction scan started; the scan's busy
     /// flag has a watchdog because revalidation rides on it.
@@ -3771,6 +3785,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private func clearReadingDisplay(reason: String) {
         readingShownFingerprint = ""
         autoReadShownFingerprint = ""
+        messageCardShownKey = ""
         // A cleared phone display must be showable again while the
         // phone is still up (addendum 10).
         phoneShownKeys = []
@@ -3870,6 +3885,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             logger.record("reading_ttl_cleared", fields: [:])
             readingShownFingerprint = ""
             autoReadShownFingerprint = ""
+            messageCardShownKey = ""
             phoneShownKeys = []
             phoneShownBounds = [:]
             readingMismatchCount = 0
@@ -4355,6 +4371,94 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         }
     }
 
+    /// Addendum 19 (2026-12-02): floating message cards. In a cutscene
+    /// a text message can appear as a card floating mid-screen
+    /// (Lucia's "Hey babe! This my new number – Lucia Caminos." over
+    /// the bar scene, recording 215935): it is not on a phone, not in
+    /// the subtitle band, and the auto-read path stays out of dialogue
+    /// scenes, so nothing ever translated it (user report, 2026-12-02
+    /// (Wed) 22:39; the element was identified from the reference
+    /// software's stream and the user's own recording). The shape is
+    /// strict: a known character's name as the header line, one or
+    /// more sentence lines under it, an optional signature line
+    /// repeating the name, all inside a compact block in the screen's
+    /// central band. Returns the header and body as separate blocks
+    /// (bounds sliced from the card) so the caller can plate them like
+    /// a menu cover — the reference software covers the card with its
+    /// translation the same way.
+    static func messageCardBlocks(_ blocks: [ScreenOCR.Block]) -> [ScreenOCR.Block] {
+        let names = ReadingPrompt.maleCharacters.map { $0.0 } + ReadingPrompt.femaleCharacters.map { $0.0 }
+        func headerName(_ line: String) -> String? {
+            let tokens = line.split(whereSeparator: { $0 == " " || $0 == "\t" }).map(String.init)
+            guard !tokens.isEmpty, tokens.count <= 4 else { return nil }
+            for start in tokens.indices {
+                if names.contains(tokens[start]) { return tokens[start] }
+                let suffix = tokens[start...].joined(separator: " ")
+                if names.contains(suffix) { return suffix }
+            }
+            return nil
+        }
+        func bodyText(_ lines: [String], name: String) -> String? {
+            var body = lines
+            if let last = body.last {
+                let dashed = last.hasPrefix("–") || last.hasPrefix("-") || last.hasPrefix("—")
+                if dashed, last.lowercased().contains(String(name.lowercased().prefix(3))) {
+                    body.removeLast()
+                }
+            }
+            guard !body.isEmpty, body.count <= 3 else { return nil }
+            let text = body.joined(separator: "\n")
+            let words = text.split(whereSeparator: { $0 == " " || $0 == "\n" }).count
+            guard words >= 4, text.contains(where: { $0.isLowercase }) else { return nil }
+            return text
+        }
+        func inBand(_ bounds: CGRect) -> Bool {
+            bounds.midX >= 0.15 && bounds.midX <= 0.85
+                && bounds.minY >= 0.22 && bounds.maxY <= 0.78
+                && bounds.width >= 0.10 && bounds.width <= 0.55
+                && bounds.height <= 0.30
+        }
+        func lines(_ text: String) -> [String] {
+            text.components(separatedBy: "\n")
+                .map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+        }
+        // Single-block form: header and body OCR'd as one block.
+        for block in blocks {
+            let blockLines = lines(block.text)
+            guard (2...5).contains(blockLines.count), inBand(block.bounds),
+                  let name = headerName(blockLines[0]),
+                  let body = bodyText(Array(blockLines.dropFirst()), name: name) else { continue }
+            let lineHeight = block.bounds.height / CGFloat(blockLines.count)
+            let headerBounds = CGRect(x: block.bounds.minX, y: block.bounds.maxY - lineHeight,
+                                      width: block.bounds.width, height: lineHeight)
+            let bodyBounds = CGRect(x: block.bounds.minX, y: block.bounds.minY,
+                                    width: block.bounds.width,
+                                    height: block.bounds.height - lineHeight)
+            return [ScreenOCR.Block(text: name, bounds: headerBounds),
+                    ScreenOCR.Block(text: body, bounds: bodyBounds)]
+        }
+        // Two-block form: a name-only block with the body directly under it.
+        for (index, header) in blocks.enumerated() {
+            let headerLines = lines(header.text)
+            guard headerLines.count == 1, let name = headerName(headerLines[0]) else { continue }
+            for (otherIndex, bodyBlock) in blocks.enumerated() where otherIndex != index {
+                let bodyLines = lines(bodyBlock.text)
+                guard (1...3).contains(bodyLines.count),
+                      let body = bodyText(bodyLines, name: name) else { continue }
+                let gap = header.bounds.minY - bodyBlock.bounds.maxY
+                let overlap = min(header.bounds.maxX, bodyBlock.bounds.maxX)
+                    - max(header.bounds.minX, bodyBlock.bounds.minX)
+                let narrower = min(header.bounds.width, bodyBlock.bounds.width)
+                guard gap >= -0.01, gap <= 0.05, narrower > 0,
+                      overlap >= narrower * 0.5 else { continue }
+                guard inBand(header.bounds.union(bodyBlock.bounds)) else { continue }
+                return [ScreenOCR.Block(text: name, bounds: header.bounds),
+                        ScreenOCR.Block(text: body, bounds: bodyBlock.bounds)]
+            }
+        }
+        return []
+    }
+
     private func gatedTranslate(_ text: String, maxTokens: Int,
                                 priority: TranslationScheduler.Priority) async -> String? {
         guard await translationScheduler.acquire(priority: priority, timeout: 30) else {
@@ -4639,6 +4743,69 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             if score >= 0.6, score > (best?.score ?? 0) { best = (candidate, score) }
         }
         return best?.key
+    }
+
+    /// Addendum 19: shows a floating message card's translation as
+    /// cover plates over the card itself (the reference software does
+    /// the same). The card appears mid-cutscene, so this path is not
+    /// suppressed by dialogue; the display's lifetime is owned by the
+    /// same fingerprint revalidation and TTL as a menu cover (the
+    /// card's blocks ride every instruction scan), and dialogue does
+    /// not clear it (autoReadOverlayShown stays false). Two
+    /// consecutive sightings are required before anything is shown.
+    private func handleMessageCard(blocks: [ScreenOCR.Block], videoSize: CGSize) {
+        guard blocks.count == 2 else {
+            messageCardCandidateKey = ""
+            messageCardCandidateCount = 0
+            return
+        }
+        let key = ReadingTranslationCache.key(blocks[1].text)
+        if key == messageCardShownKey { return }
+        guard !menuScreenActive, phoneShownKeys.isEmpty, !messageCardBusy else { return }
+        // Do not stomp another reading display (a menu, the phone, a
+        // book); a card yields to whatever is already up, and a new
+        // card may replace a card already shown.
+        guard !readingOverlayShown || !messageCardShownKey.isEmpty else { return }
+        if key == messageCardCandidateKey {
+            messageCardCandidateCount += 1
+        } else {
+            messageCardCandidateKey = key
+            messageCardCandidateCount = 1
+            logger.record("message_card_detected", fields: ["text": blocks[1].text])
+        }
+        guard messageCardCandidateCount >= 2 else { return }
+        messageCardBusy = true
+        let header = blocks[0]
+        let body = blocks[1]
+        let generation = inputGeneration
+        Task { [weak self] in
+            guard let self else { return }
+            let nameJP = (ReadingPrompt.maleCharacters + ReadingPrompt.femaleCharacters)
+                .first { $0.0 == header.text }?.1
+            let bodyTranslation = await self.translateReadingBlock(body.text, priority: .instruction)
+            DispatchQueue.main.async {
+                self.messageCardBusy = false
+                guard self.inputGeneration == generation,
+                      !bodyTranslation.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                else { return }
+                let results: [(source: String, translation: String, bounds: CGRect)] = [
+                    (source: header.text, translation: nameJP ?? header.text, bounds: header.bounds),
+                    (source: body.text, translation: bodyTranslation, bounds: body.bounds),
+                ]
+                self.presentReading(results, videoSize: videoSize)
+                self.readingShownFingerprint = blocks
+                    .flatMap { Self.fingerprintUnits(text: $0.text, bounds: $0.bounds) }
+                    .joined(separator: "\n")
+                self.readingOverlayShown = true
+                self.autoReadShownTexts = Set(blocks.map { $0.text.lowercased() })
+                self.lastReadingValidationAt = Date()
+                self.messageCardShownKey = key
+                self.messageCardCandidateKey = ""
+                self.messageCardCandidateCount = 0
+                self.logger.record("message_card_displayed",
+                                   fields: ["text": body.text, "translation": bodyTranslation])
+            }
+        }
     }
 
     private func showPhone(_ messages: [ScreenOCR.Block], phone: CGRect, frame: CGImage) {
