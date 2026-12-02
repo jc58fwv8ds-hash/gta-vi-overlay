@@ -181,6 +181,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private var lastSubtitleForContext: (source: String, translation: String, at: Date)?
     /// The text of the last auto scan, for the stability gate (note 2352 P0-5).
     private var autoReadStableTexts: Set<String> = []
+    /// Addendum 16: the stability gate's wait anchor — the first
+    /// text set of a screen that keeps failing the gate, and when
+    /// the wait began. A moving screen (a cutscene: the camera
+    /// sways, background text churns) never matches scan to scan,
+    /// so once a similar set has persisted a while the latest
+    /// snapshot is read anyway.
+    private var autoReadWaitAnchor: Set<String> = []
+    private var autoReadWaitSince: Date?
     /// The phone (addendum 6).
     private var phoneSeenAt: Date = .distantPast
     /// Each message's translation, kept so a re-check never changes it.
@@ -2997,12 +3005,31 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
                     self.autoReadBusySince = nil
                     return
                 }
+                // Addendum 16: a screen that never sits still (a
+                // cutscene — the camera sways, background text churns)
+                // failed the stability gate below forever: two
+                // consecutive scans never matched at 0.6, so nothing
+                // was read for minutes at a time (2026-12-02 (Wed)
+                // bar interior; the bathroom scene where the phone's
+                // own text went unread). If a similar text set keeps
+                // coming back, read the latest snapshot anyway once
+                // it has persisted a while.
+                let gateNow = Date()
+                var gatePersisted = false
+                if !self.autoReadWaitAnchor.isEmpty, let waitSince = self.autoReadWaitSince,
+                   Self.jaccard(texts, self.autoReadWaitAnchor) >= 0.35 {
+                    gatePersisted = gateNow.timeIntervalSince(waitSince) >= 6
+                } else if blocks.count >= 1, totalChars >= 30 {
+                    self.autoReadWaitAnchor = texts
+                    self.autoReadWaitSince = gateNow
+                }
                 // Note 2352 P0-5: what is on screen for a moment is not read.
                 // A new screen is read only when the next scan (0.8 s later)
                 // finds the same text again.
                 if blocks.count >= 1, totalChars >= 30,
                    !Self.fingerprintMatches(fingerprint, self.lastAutoReadFingerprint),
-                   Self.jaccard(texts, self.autoReadStableTexts) < 0.6 {
+                   Self.jaccard(texts, self.autoReadStableTexts) < 0.6,
+                   !gatePersisted {
                     self.autoReadStableTexts = texts
                     self.lastAutoReadAttemptAt = Date().addingTimeInterval(-1.7)
                     self.autoReadBusy = false
@@ -3010,9 +3037,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
                     self.logger.record("reading_auto_waiting_stable", fields: ["blocks": blocks.count])
                     return
                 }
+                if gatePersisted {
+                    self.logger.record("reading_auto_stable_fallback", fields: ["blocks": blocks.count])
+                    self.autoReadWaitAnchor = []
+                    self.autoReadWaitSince = nil
+                }
                 if blocks.count >= 1, totalChars >= 30,
                    !Self.fingerprintMatches(fingerprint, self.lastAutoReadFingerprint) {
                     self.pendingAutoReadTexts = texts
+                    self.autoReadWaitAnchor = []
+                    self.autoReadWaitSince = nil
                     self.lastAutoReadFingerprint = fingerprint
                     let autoGeneration = self.autoReadGeneration
                     // The busy watchdog measures the TRANSLATION
@@ -3032,8 +3066,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
                     let bookPage = Self.isBookScreen(blocks)
                     // Not book pages: screen controls and OCR scraps are not
                     // read at all (note 2352 P1-7, P1-8).
-                    let readBlocks = bookPage ? Self.bookContentBlocks(blocks)
+                    let rawReadBlocks = bookPage ? Self.bookContentBlocks(blocks)
                         : Self.readableBlocks(blocks, phone: screen.phone)
+                    // Addendum 16: OCR noise that mixes letters and
+                    // digits inside a word ("DIT1&NOT", "NO71-") was
+                    // translated into fluent invented Japanese
+                    // (「マジかよ。」 from a license plate behind the
+                    // pause menu, 2026-12-02 (Wed)). A block with a
+                    // fixed-term hit is exempt: real UI text lives
+                    // there, not on plates.
+                    let readBlocks = rawReadBlocks.filter { block in
+                        !Self.isNoiseBlock(block.text)
+                            || block.text.components(separatedBy: "\n").contains {
+                                Self.lookupReadingTerm($0) != nil
+                            }
+                    }
+                    if readBlocks.count != rawReadBlocks.count {
+                        self.logger.record("reading_noise_blocks_skipped",
+                                           fields: ["count": rawReadBlocks.count - readBlocks.count])
+                    }
                     // 「看板・ポスター・ネオンは訳さない」: outside menus, the
                     // phone, books and console screens, nothing is auto-read.
                     if self.signsExcluded, !self.menuScreenActive, !bookMode,
@@ -3181,6 +3232,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
                     // times in one session (note 2241). Two in a row.
                     if blocks.isEmpty || totalChars < 30 {
                         self.autoReadEmptyStreak += 1
+                        // Addendum 16: an empty screen ends any
+                        // stability-gate wait; the next screen starts
+                        // its own wait, it does not inherit this one.
+                        self.autoReadWaitAnchor = []
+                        self.autoReadWaitSince = nil
                     } else {
                         self.autoReadEmptyStreak = 0
                     }
@@ -4279,6 +4335,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             let letters = core.filter(\.isLetter)
             return core.split(separator: " ").count <= 4 && !letters.isEmpty
                 && letters == letters.uppercased()
+        }
+    }
+
+    /// Addendum 16: a lone scrap that mixes letters and digits
+    /// inside a word ("DIT1&NOT", "NO71-", "TУ51КT1") is OCR noise
+    /// off plates and textures, not UI text. Real prompts keep
+    /// digits in their own tokens ("CHAPTER 1") or spread them
+    /// over several tokens ("SPEED 1/2/3 L2 R2").
+    static func isNoiseBlock(_ text: String) -> Bool {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.contains("\n") else { return false }
+        let tokens = trimmed.split(whereSeparator: { $0 == " " || $0 == "\t" })
+        guard tokens.count <= 2 else { return false }
+        return tokens.contains { token in
+            token.count >= 3
+                && token.contains(where: { $0.isLetter })
+                && token.contains(where: { $0.isNumber })
         }
     }
 

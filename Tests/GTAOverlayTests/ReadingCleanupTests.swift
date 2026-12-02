@@ -708,4 +708,18 @@ final class ReadingCleanupTests: XCTestCase {
                             bounds: CGRect(x: 0.40, y: 0.42, width: 0.16, height: 0.10))])
         XCTAssertEqual(list.count, 2)
     }
+
+    // Addendum 16 (2026-12-02 (Wed)): letter+digit scraps off
+    // plates and textures are OCR noise, not reading blocks.
+    func testAddendum16NoiseBlocks() {
+        XCTAssertTrue(AppDelegate.isNoiseBlock("DIT1&NOT"))
+        XCTAssertTrue(AppDelegate.isNoiseBlock("NO71-"))
+        XCTAssertTrue(AppDelegate.isNoiseBlock("DADR. E7K"))
+        XCTAssertFalse(AppDelegate.isNoiseBlock("WASH HANDS"))
+        XCTAssertFalse(AppDelegate.isNoiseBlock("COMING HOME"))
+        XCTAssertFalse(AppDelegate.isNoiseBlock("CHAPTER 1"))
+        XCTAssertFalse(AppDelegate.isNoiseBlock("SPEED 1/2/3 L2 R2"))
+        XCTAssertFalse(AppDelegate.isNoiseBlock("ELITE"))
+        XCTAssertFalse(AppDelegate.isNoiseBlock("CHAPTER 1\nCOMING HOME"))
+    }
 }
