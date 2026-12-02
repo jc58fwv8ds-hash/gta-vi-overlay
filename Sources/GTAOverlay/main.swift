@@ -3268,11 +3268,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
                     && Self.looksLikeInstruction($0.text)
                     && !Self.matchesSubtitleLines($0.text, subtitleLines)
             }
+            // Addendum 14 (2026-12-02): the bottom band reaches to
+            // midX 0.98 and admits prompt-shaped lines. In the phone
+            // scene of recording 214026 the bottom-right cluster
+            // (SCROLL / BACK ○, midX about 0.93) sat outside the old
+            // 0.85 cap, is no sentence for looksLikeInstruction, and
+            // the prompt-block path alone never landed it — the
+            // cluster got no chip for the whole scene.
             let bottomBlocks = blocks.filter { block in
                 block.bounds.minY <= 0.12 && block.bounds.maxY <= 0.30
-                    && block.bounds.midX >= 0.15 && block.bounds.midX <= 0.85
+                    && block.bounds.midX >= 0.15 && block.bounds.midX <= 0.98
                     && !block.text.contains(":")
                     && (Self.looksLikeInstruction(block.text)
+                        || block.text.components(separatedBy: "\n").contains {
+                            Self.buttonPromptAction($0, standalone: false) != nil
+                        }
                         || (nameCardsAllowed && Self.looksLikeNameCard(block.text)))
                     && !Self.promptMatches(block.text, subtitleText)
                     && !Self.matchesSubtitleLines(block.text, subtitleLines)
