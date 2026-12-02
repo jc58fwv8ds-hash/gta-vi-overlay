@@ -253,6 +253,13 @@ final class ReadingCleanupTests: XCTestCase {
         XCTAssertFalse(AppDelegate.isBookScreen([ScreenOCR.Block(text: "SETTINGS\nBACK", bounds: .zero)]))
         XCTAssertFalse(AppDelegate.worthShowing([(source: "Alliste", translation: "アリステ", bounds: .zero)]))
         XCTAssertTrue(AppDelegate.worthShowing([(source: "Hold to quickly view nearby tasks", translation: "長押しで…", bounds: .zero)]))
+        // Addendum 9: a column of three short menu labels is a menu,
+        // not fragments; two labels alone still are not enough.
+        XCTAssertTrue(AppDelegate.worthShowing([(source: "Game", translation: "ゲーム", bounds: .zero),
+                                                (source: "Store", translation: "店", bounds: .zero),
+                                                (source: "Help", translation: "ヘルプ", bounds: .zero)]))
+        XCTAssertFalse(AppDelegate.worthShowing([(source: "Game", translation: "ゲーム", bounds: .zero),
+                                                 (source: "Store", translation: "店", bounds: .zero)]))
     }
 
     /// Note 0233.
@@ -499,7 +506,16 @@ final class ReadingCleanupTests: XCTestCase {
         // An unknown word next to a real symbol is still a prompt; a name with L2 is not.
         XCTAssertEqual(AppDelegate.buttonPromptAction("SERENADE ×", standalone: false), "SERENADE")
         XCTAssertNil(AppDelegate.buttonPromptAction("MANDY (L2)", standalone: false))
-        XCTAssertNil(AppDelegate.buttonPromptAction("BACK ○", standalone: false))
+        // Addendum 9: BACK beside a real glyph is a prompt too (the
+        // pause menu's bottom-right cluster, user photo 2026-12-02).
+        XCTAssertEqual(AppDelegate.buttonPromptAction("BACK ○", standalone: false), "BACK")
+        // Addendum 9: dialogue choices are sentences/names with a hint.
+        XCTAssertEqual(AppDelegate.dialogueChoiceText("HOW YOU BEEN? ✕"), "HOW YOU BEEN?")
+        XCTAssertEqual(AppDelegate.dialogueChoiceText("HOW YOU BEEN? X"), "HOW YOU BEEN?")
+        XCTAssertEqual(AppDelegate.dialogueChoiceText("THINK IT'LL SELL? □"), "THINK IT'LL SELL?")
+        XCTAssertEqual(AppDelegate.dialogueChoiceText("MS. SHARLEEN L2"), "MS. SHARLEEN")
+        XCTAssertNil(AppDelegate.dialogueChoiceText("LEONIDA STRAITS"))
+        XCTAssertNil(AppDelegate.dialogueChoiceText("How you been? ✕"))
         // Addendum 8: on the phone, SELECT/EXIT beside real glyphs are prompts.
         XCTAssertEqual(AppDelegate.buttonPromptAction("SELECT ✕", standalone: false), "SELECT")
         XCTAssertEqual(AppDelegate.buttonPromptAction("EXIT ○", standalone: false), "EXIT")

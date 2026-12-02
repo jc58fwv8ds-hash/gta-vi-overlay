@@ -226,6 +226,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         if blocks.contains(where: { $0.source.split(whereSeparator: { $0 == " " || $0 == "\n" }).count >= 3 }) {
             return true
         }
+        // A menu column (addendum 9): three or more short label rows
+        // are a menu, not scraps — the pause menu's Game / Store /
+        // Help (13 letters total) was suppressed as fragments, while
+        // the same menu in a scan that also caught Settings reached
+        // 20 letters and showed (live 2026-12-02 (Wed)). The 0232
+        // fragment rule was about a lone scrap name, not a column.
+        if blocks.count >= 3,
+           blocks.allSatisfy({ $0.source.split(whereSeparator: { $0 == " " || $0 == "\n" }).count <= 3 }) {
+            return blocks.reduce(0) { $0 + $1.source.filter(\.isLetter).count } >= 12
+        }
         return blocks.reduce(0) { $0 + $1.source.filter(\.isLetter).count } >= 20
     }
 
@@ -1171,7 +1181,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
                                                    confidence: result.confidence) {
                 print(String(format: "[%7.2f] OCR (%.2f): %@", seconds, result.confidence, changed.replacingOccurrences(of: "\n", with: " | ")))
                 self.lastDetectionAt = Date()
-                if self.menuScreenActive, Self.looksLikeDialogue(changed) {
+                if self.menuScreenActive, Self.looksLikeDialogue(changed) || Self.looksLikeLiveSentence(changed) {
                     // The gate also arms on the in-game phone
                     // (dense and static), where the game renders
                     // real call dialogue as subtitles. A block
@@ -1188,7 +1198,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
                     self.logger.record("menu_gate_dialogue_passed", seconds: seconds,
                                        fields: ["text": changed])
                 }
-                if self.menuScreenActive, !Self.looksLikeDialogue(changed) {
+                if self.menuScreenActive, !(Self.looksLikeDialogue(changed) || Self.looksLikeLiveSentence(changed)) {
                     // A text-dense screen (menu, map, dialogue
                     // log) is reading-mode territory: its lines
                     // are not live dialogue. Dropping the job
@@ -1639,6 +1649,30 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
                     }
             }
             if labelOK { return true }
+        }
+        return false
+    }
+
+    /// A full sentence is live speech even without a speaker label:
+    /// TV news and most mission dialogue carry none, and the menu
+    /// gate dropped them wholesale whenever a static screen (the
+    /// room with the TV on) kept the gate armed (live 2026-12-02
+    /// (Wed): 18 Weazel News lines eaten as subtitle_menu_suppressed
+    /// while the gate was armed by the unchanging room). Menu rows
+    /// are short capitalised labels; a line of five or more words
+    /// whose letters are mostly lowercase is a sentence, not a row.
+    /// A dialogue-log line can pass too — the same accepted
+    /// trade-off as the speaker-label exemption above: live speech
+    /// matters more than the rare log line that slips through.
+    private static func looksLikeLiveSentence(_ text: String) -> Bool {
+        for rawLine in text.components(separatedBy: "\n") {
+            let line = rawLine.trimmingCharacters(in: .whitespaces)
+            let words = line.split(whereSeparator: { $0 == " " || $0 == "\t" })
+            guard words.count >= 5 else { continue }
+            let letters = line.filter(\.isLetter)
+            guard letters.count >= 15 else { continue }
+            let lower = letters.filter(\.isLowercase).count
+            if lower * 2 > letters.count { return true }
         }
         return false
     }
@@ -3160,6 +3194,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             }.filter { prompt in
                 !(topBlocks + bottomBlocks).contains { $0.bounds.intersects(prompt.bounds) }
             }
+            // Addendum 9: dialogue choices in the lower right (see
+            // dialogueChoiceText). A name row ("MS. SHARLEEN") counts
+            // only beside a sentence choice in the same block — it is
+            // the L2/R2 switch target of the same list.
+            let choiceBlocks: [ScreenOCR.Block] = blocks.compactMap { block in
+                guard block.bounds.minY <= 0.38, block.bounds.midX >= 0.38,
+                      !Self.matchesSubtitleLines(block.text, subtitleLines) else { return nil }
+                let lines = block.text.components(separatedBy: "\n")
+                guard lines.count <= 4 else { return nil }
+                let choices = lines.compactMap { Self.dialogueChoiceText($0) }
+                let hasSentence = choices.contains { choice in
+                    let words = choice.split(separator: " ").count
+                    return words >= 3 || (words == 2 && choice.hasSuffix("?"))
+                }
+                guard hasSentence else { return nil }
+                return ScreenOCR.Block(text: choices.joined(separator: "\n"), bounds: block.bounds)
+            }.filter { choice in
+                !(topBlocks + promptBlocks).contains { $0.bounds.intersects(choice.bounds) }
+            }
             let subtitleExcluded = blocks.filter {
                 Self.looksLikeInstruction($0.text)
                     && Self.matchesSubtitleLines($0.text, subtitleLines)
@@ -3168,7 +3221,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             // Card" / "Leonida Straits", note 2231) is dropped from the
             // candidate when the block also holds a sentence line.
             let promptsSeen = !promptBlocks.isEmpty
-            let candidates = (topBlocks + bottomBlocks + promptBlocks.prefix(4)).map { block -> (text: String, bounds: CGRect) in
+            let candidates = (topBlocks + bottomBlocks + promptBlocks.prefix(4) + choiceBlocks.prefix(2)).map { block -> (text: String, bounds: CGRect) in
                 let lines = block.text.components(separatedBy: "\n")
                 let sentences = lines.filter { !Self.isStandaloneLabel($0) }
                 guard lines.count > 1, !sentences.isEmpty, sentences.count < lines.count else {
@@ -3337,6 +3390,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
                 }
                 self.instructionShownText = text
                 self.instructionTranslatingText = ""
+                // Addendum 9: align BEFORE the show orders the window
+                // front, not after (the post-show call below stays as
+                // the panel/book alignment).
+                self.alignOverlay()
                 self.instructionOverlay?.show(blocks: results, videoSize: videoSize,
                                               obstacles: self.instructionObstacles)
                 self.instructionOverlayShown = true
@@ -3556,6 +3613,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     /// idle), and at most once per ten minutes.
     private func healthTick() {
         let now = Date()
+        // Addendum 9: keep the overlay windows on the preview's
+        // current frame (and the occlusion suppression current) even
+        // when no window delegate event fires — a cross-display move
+        // of the preview can otherwise leave a hidden overlay behind
+        // on the wrong display until it is next shown.
+        alignOverlay()
         noteScreenOCRGateAge()
         // Independent video health check (fourth review 3R.2):
         // a capture session that wedges silently — no runtime
@@ -3832,17 +3895,45 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         guard letters.count >= 3, letters == letters.uppercased() else { return nil }
         // SELECT and EXIT are the exception (addendum 8): beside a real
         // glyph on the phone they are the primary actions, and this
-        // morning only REMINDERS earned a chip. The other navigation
-        // labels stay excluded even with a glyph (2352 P0-6, addendum 4:
-        // "SEND ×" and "BACK ○" are menu traversal, not prompts).
+        // morning only REMINDERS earned a chip. BACK joins them
+        // (addendum 9): the pause menu's bottom-right cluster
+        // ("PHOTO STUDIO △ SELECT ✕ BACK ○", user photo 2026-12-02
+        // (Wed)) is a prompt row, not menu traversal, and the user
+        // requires bottom-right prompts to be chipped. The other
+        // navigation labels stay excluded even with a glyph
+        // (2352 P0-6, addendum 4: "SEND ×" is menu traversal).
         guard !navigationLabels.contains(action.lowercased())
-                || (symbol && ["select", "exit"].contains(action.lowercased())) else { return nil }
+                || (symbol && ["select", "exit", "back"].contains(action.lowercased())) else { return nil }
         // A known action verb, or any action next to a real button symbol,
         // or a word the dictionary knows as a prompt (TAUNT, LOOT, ...).
         let known = promptVerbs.contains(verb) || readingTerms[action.lowercased()] != nil
         guard known || symbol else { return nil }
         guard glyph || (standalone && tokens.count <= 3) else { return nil }
         return action
+    }
+
+    /// Addendum 9: the text of a dialogue-choice line without its
+    /// button hint, or nil. A choice is an ALL-CAPS sentence or name
+    /// with a button hint at an edge ("HOW YOU BEEN? ✕", "THINK
+    /// IT'LL SELL? □", "MS. SHARLEEN L2"). Unlike buttonPromptAction
+    /// it asks for no known verb and no true symbol glyph: a choice's
+    /// ✕ is often read as the letter X, which is a hint token but not
+    /// a symbol, and "how" / "think" start no verb list — so the
+    /// whole choice list fell out of the prompt path while GREET /
+    /// TAUNT beside the same conversation were chipped (live
+    /// 2026-12-02 (Wed), user photo; the choices appear in no log
+    /// event of the session at all).
+    static func dialogueChoiceText(_ line: String) -> String? {
+        var tokens = line.trimmingCharacters(in: .whitespaces).split(separator: " ").map(String.init)
+        var hint = false
+        let isHint: (String) -> Bool = { promptGlyphs.contains($0.lowercased()) || !$0.contains(where: \.isLetter) }
+        while let first = tokens.first, isHint(first) { tokens.removeFirst(); hint = true }
+        while let last = tokens.last, isHint(last) { tokens.removeLast(); hint = true }
+        guard hint, !tokens.isEmpty else { return nil }
+        let text = tokens.joined(separator: " ")
+        let letters = text.filter(\.isLetter)
+        guard letters.count >= 3, letters == letters.uppercased() else { return nil }
+        return text
     }
 
     /// An instruction is a sentence, not a HUD label: the weapon
@@ -4323,6 +4414,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private func presentReading(_ results: [(source: String, translation: String, bounds: CGRect)],
                                 phoneRect: CGRect? = nil, ocrFrame: CGImage? = nil, gameplay: Bool = false,
                                 videoSize: CGSize) {
+        // Addendum 9: put the overlay windows on the preview's current
+        // frame BEFORE anything is shown in them (see alignOverlay).
+        alignOverlay()
         // The phone (addendum 2026-12-01): plates on the phone's screen, the
         // rest in the side panel, never chips and never both.
         if let phone = phoneRect {
@@ -4402,7 +4496,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         }
         let laid = CoverPlates.layout(inputs)
         readingOverlay?.showPlates(laid.plates, videoSize: videoSize)
-        startPlateTracking(ocrFrame: ocrFrame, plates: laid.plates)
+        // Addendum 9: menu plates are NOT pixel-tracked. The tracker
+        // exists for the phone, which moves inside an otherwise
+        // static frame; a menu sits over an animated blurred
+        // backdrop, so the region's mean difference crossed the
+        // gone threshold while the menu was still up and the plates
+        // were cleared after four seconds (live 2026-12-02 (Wed),
+        // mad 41). The scans read the capture frame — never the
+        // plates themselves — so the fingerprint revalidation and
+        // the 15-second TTL own a menu display's lifetime, as they
+        // did before the tracker existed.
+        stopPlateTracking()
         // Blocks that got no plate because they did not fit or overlap are
         // not retried; empty translations are (addendum 3).
         platedKeys = Set(laid.plates.map { ReadingTranslationCache.key($0.source) }
@@ -5538,13 +5642,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             bookReader.align(to: contentRect)
             bookReader.orderFrontRegardless()
         }
-        if let readingOverlay, readingOverlayShown {
+        // Addendum 9: the frames are set whether or not the window is
+        // currently shown. The shown-flag version left a hidden
+        // overlay at its launch frame (the preview's centred frame on
+        // the main display); when the preview later moved to the
+        // second display and the overlay was shown, it drew at the
+        // stale frame — plates over the chat app on the main display
+        // while the game ran on the other screen (user photo,
+        // 2026-12-02 (Wed)). A hidden window keeps whatever frame it
+        // is given, so syncing it here means a later show() lands on
+        // the preview from the first frame.
+        if let readingOverlay {
             readingOverlay.setFrame(contentRect, display: true)
-            readingOverlay.orderFrontRegardless()
+            if readingOverlayShown { readingOverlay.orderFrontRegardless() }
         }
-        if let instructionOverlay, instructionOverlayShown {
+        if let instructionOverlay {
             instructionOverlay.setFrame(contentRect, display: true)
-            instructionOverlay.orderFrontRegardless()
+            if instructionOverlayShown { instructionOverlay.orderFrontRegardless() }
         }
         overlay.setFrame(contentRect, display: true)
         overlay.orderFrontRegardless()
