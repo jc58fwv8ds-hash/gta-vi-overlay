@@ -375,6 +375,9 @@ final class CaptureSource: NSObject, InputSource, AVCaptureVideoDataOutputSample
     private var stoppedStorage = false
     private var startWatchdog: DispatchWorkItem?
     private var runtimeErrorObserver: NSObjectProtocol?
+    /// Addendum 17: the last restart-deferral reason already
+    /// logged, so a long-lived bad state does not log every retry.
+    private var lastRestartDeferredReason: String?
     private var latestFrameStorage: CGImage?
     private let frameLock = NSLock()
 
@@ -503,6 +506,32 @@ final class CaptureSource: NSObject, InputSource, AVCaptureVideoDataOutputSample
     /// alive is worse than a stopped one (second review P1-11).
     private func restartSessionLocked(reason: String?) {
         rebuildInputIfDeviceReturnedLocked()
+        // Addendum 17 (2026-12-02 (Wed)): startRunning throws an
+        // NSException when the session's video input points at a
+        // device that is gone, or when the session has no inputs
+        // at all — and Swift cannot catch NSExceptions, so the
+        // throw aborts the process. That is what killed the app
+        // at 22:11 on 2026-12-02: a runtime error fired a restart
+        // ten seconds after the last frame had flowed normally,
+        // into exactly the teardown window where the board can
+        // already be gone. Defer the start instead; the device
+        // observers and the two-second health check retry, and
+        // the session starts once the state clears.
+        let videoInputGone = session.inputs
+            .compactMap { $0 as? AVCaptureDeviceInput }
+            .contains { $0.device.hasMediaType(.video) && !$0.device.isConnected }
+        let deferredReason: String? = videoInputGone ? "device_disconnected"
+            : (session.inputs.isEmpty ? "no_inputs" : nil)
+        if let deferredReason {
+            if lastRestartDeferredReason != deferredReason {
+                lastRestartDeferredReason = deferredReason
+                var fields: [String: Any] = ["deferred": deferredReason]
+                if let reason { fields["reason"] = reason }
+                onDiagnostic?("capture_restart_deferred", fields)
+            }
+            return
+        }
+        lastRestartDeferredReason = nil
         guard claimRestartBudget() else {
             // Note 2151: exhaustion no longer stops the input or
             // the app. Restarts continue with a backoff (10, 20,
