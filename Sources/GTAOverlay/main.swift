@@ -3307,6 +3307,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             let subtitleExcluded = blocks.filter {
                 Self.looksLikeInstruction($0.text)
                     && Self.matchesSubtitleLines($0.text, subtitleLines)
+                    && !Self.isPromptShaped($0.text)
             }.map(\.text)
             // A map label riding in a prompt block ("Pawn a Collectible
             // Card" / "Leonida Straits", note 2231) is dropped from the
@@ -3453,9 +3454,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
                 let liveSubtitleLines = self.currentSubtitleLines()
                 let lateSubtitle = results.filter {
                     Self.matchesSubtitleLines($0.source, liveSubtitleLines)
+                        && !Self.isPromptShaped($0.source)
                 }
                 let results = results.filter {
-                    !Self.matchesSubtitleLines($0.source, liveSubtitleLines)
+                    !(Self.matchesSubtitleLines($0.source, liveSubtitleLines)
+                        && !Self.isPromptShaped($0.source))
                 }
                 if !lateSubtitle.isEmpty {
                     self.logger.record("instruction_subtitle_excluded",
@@ -4197,7 +4200,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             }
             let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
             if trimmed.isEmpty {
-                logger.record("instruction_line_dropped_empty", fields: ["source": core])
+                // Addendum 11: a prompt line whose translation
+                // comes back empty still gets a chip with the
+                // source text — a person's name (KENTON) needs no
+                // translation, and a silently missing chip reads
+                // as "the app gave up" (live report, 2026-12-02).
+                logger.record("instruction_line_shown_source", fields: ["source": core])
+                out.append(core)
             } else {
                 out.append(trimmed)
             }
@@ -4207,12 +4216,34 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
     /// A prompt line without stray one-character tokens at either end.
     static func promptCore(_ line: String) -> String {
+        // Addendum 11: an edge token carrying symbol noise from an
+        // icon OCR ("KF*" from the person icon) is stray too — it
+        // kept the core untranslatable and the line was dropped.
+        func isStray(_ token: String) -> Bool {
+            token.filter({ $0.isLetter || $0.isNumber }).count <= 1
+                || promptGlyphs.contains(token.lowercased())
+                || token.contains(where: { !$0.isLetter && !$0.isNumber && $0 != "'" && $0 != "-" })
+        }
         var tokens = line.split(separator: " ").map(String.init)
-        while let last = tokens.last, last.filter({ $0.isLetter || $0.isNumber }).count <= 1 || promptGlyphs.contains(last.lowercased()),
-              tokens.count > 1 { tokens.removeLast() }
-        while let first = tokens.first, first.filter({ $0.isLetter || $0.isNumber }).count <= 1 || promptGlyphs.contains(first.lowercased()),
-              tokens.count > 1 { tokens.removeFirst() }
+        while let last = tokens.last, isStray(last), tokens.count > 1 { tokens.removeLast() }
+        while let first = tokens.first, isStray(first), tokens.count > 1 { tokens.removeFirst() }
         return tokens.joined(separator: " ")
+    }
+
+    /// A short all-caps prompt list (addendum 11). Dialogue that
+    /// happens to share words with a prompt on screen ("treasure
+    /// hunting" talked about while the TREASURE HUNTING prompt is
+    /// up) must not get the prompt excluded as a subtitle line.
+    static func isPromptShaped(_ text: String) -> Bool {
+        let lines = text.components(separatedBy: "\n")
+            .map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+        guard !lines.isEmpty else { return false }
+        return lines.allSatisfy { line in
+            let core = buttonPromptAction(line, standalone: lines.count == 1) ?? promptCore(line)
+            let letters = core.filter(\.isLetter)
+            return core.split(separator: " ").count <= 4 && !letters.isEmpty
+                && letters == letters.uppercased()
+        }
     }
 
     private func gatedTranslate(_ text: String, maxTokens: Int,
