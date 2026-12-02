@@ -31,6 +31,7 @@ struct ReadingPrompt: Sendable {
     ]
     static let femaleCharacters: [(String, String)] = [
         ("Lucia", "ルシア"), ("Bae-Luxe", "ベイラックス"), ("Roxy", "ロキシー"), ("Lori", "ローリ"),
+        ("Mandy", "マンディ"), ("Shirley", "シャーリー"),
     ]
 
     static var characterLine: String {

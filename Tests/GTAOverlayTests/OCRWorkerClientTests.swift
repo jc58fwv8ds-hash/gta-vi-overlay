@@ -31,7 +31,10 @@ final class OCRWorkerClientTests: XCTestCase {
         XCTAssertEqual(second["status"] as? String, "ok")
         XCTAssertNotEqual(second["pid"] as? Int, firstPID)
         XCTAssertEqual(client.restarts, 1)
-        XCTAssertEqual(reasons, ["timeout"])
+        // Addendum 12: a sampled hang reports "timeout+sampled"; the
+        // replacement behavior is what this test pins down.
+        XCTAssertEqual(reasons.count, 1)
+        XCTAssertTrue(reasons.first?.hasPrefix("timeout") == true, "reasons: \(reasons)")
 
         // Spend the rest of the budget; the next launch is refused.
         for _ in 1..<OCRWorkerClient.budgetCount {

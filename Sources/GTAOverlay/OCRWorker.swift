@@ -309,6 +309,44 @@ final class OCRWorkerClient {
 
     var pid: Int32? { lock.lock(); defer { lock.unlock() }; return process?.processIdentifier }
 
+    /// Addendum 12 (2026-12-02): when a worker times out, capture a
+    /// stack sample of the hung process BEFORE killing it. The root
+    /// cause of the occasional Vision wedge was never identified
+    /// because every hang was killed unsampled (the one manual sample
+    /// on 2026-11-28 showed a scan holding Vision's capacity slot).
+    /// At most one sample per 10 minutes; files land in the
+    /// diagnostics folder next to the session logs, newest 8 kept.
+    private var lastSampleAt: CFAbsoluteTime = 0
+    private func sampleHungWorkerLocked() -> Bool {
+        let now = CFAbsoluteTimeGetCurrent()
+        guard now - lastSampleAt > 600 else { return false }
+        guard let process, process.isRunning else { return false }
+        lastSampleAt = now
+        let pid = process.processIdentifier
+        let dir = URL(fileURLWithPath: NSHomeDirectory())
+            .appendingPathComponent("Library/Application Support/GTAOverlay/diagnostics")
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let stamp = ISO8601DateFormatter().string(from: Date())
+            .replacingOccurrences(of: ":", with: "-")
+        let file = dir.appendingPathComponent("worker-sample-\(kind)-\(stamp).txt")
+        let task = Process()
+        task.executableURL = URL(fileURLWithPath: "/usr/bin/sample")
+        task.arguments = [String(pid), "1", "-file", file.path]
+        task.standardOutput = FileHandle.nullDevice
+        task.standardError = FileHandle.nullDevice
+        do { try task.run() } catch { return false }
+        let until = CFAbsoluteTimeGetCurrent() + 5
+        while task.isRunning, CFAbsoluteTimeGetCurrent() < until { usleep(50_000) }
+        if task.isRunning { kill(task.processIdentifier, SIGKILL) }
+        if let entries = try? FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: [.contentModificationDateKey]) {
+            let dated = entries.filter { $0.lastPathComponent.hasPrefix("worker-sample-") }
+                .map { (url: $0, date: (try? $0.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate ?? .distantPast) }
+                .sorted { $0.date > $1.date }
+            for entry in dated.dropFirst(8) { try? FileManager.default.removeItem(at: entry.url) }
+        }
+        return FileManager.default.fileExists(atPath: file.path)
+    }
+
     func terminate() {
         lock.lock(); defer { lock.unlock() }
         killLocked()
@@ -426,7 +464,8 @@ final class OCRWorkerClient {
         guard OCRWorkerWire.writeAll(toWorker.fileDescriptor, frame, deadline: writeDeadline) else {
             // poll()'s millisecond rounding can return a hair early.
             let timedOut = CFAbsoluteTimeGetCurrent() >= writeDeadline - 0.01
-            noteReplacementLocked(timedOut ? "write_timeout" : "write_failed"); killLocked()
+            let sampled = timedOut ? sampleHungWorkerLocked() : false
+            noteReplacementLocked(timedOut ? (sampled ? "write_timeout+sampled" : "write_timeout") : "write_failed"); killLocked()
             throw timedOut ? ClientError.timeout : ClientError.workerDied
         }
         var pfd = pollfd(fd: fromWorker, events: Int16(POLLIN), revents: 0)
@@ -435,7 +474,8 @@ final class OCRWorkerClient {
             let ready = poll(&pfd, 1, remaining)
             if ready > 0 { break }
             if ready < 0, errno == EINTR { continue }
-            noteReplacementLocked("timeout"); killLocked()
+            let sampled = sampleHungWorkerLocked()
+            noteReplacementLocked(sampled ? "timeout+sampled" : "timeout"); killLocked()
             throw ClientError.timeout
         }
         guard let header = OCRWorkerWire.readExactly(fromWorker, 12),

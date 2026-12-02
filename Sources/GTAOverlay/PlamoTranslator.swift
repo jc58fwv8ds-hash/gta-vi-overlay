@@ -579,11 +579,12 @@ final class PlamoTranslator {
     /// Dimez ("girls with the savvy…"), and Lori, Brian's "third wife".
     /// Key: the English speaker label; value: the Japanese name.
     /// Unnamed NPCs are out of scope by the user's decision (21:47).
-    /// Mandy and Shirley are not in the official material and are not
-    /// listed (reported for the user's decision).
+    /// Mandy and Shirley are not in the official material; the user
+    /// decided to list them too (2026-12-02 (Wed)).
     static let femaleSpeakers: [String: String] = [
         "Lucia": "ルシア", "Lucia Caminos": "ルシア",
-        "Bae-Luxe": "ベイラックス", "Roxy": "ロキシー", "Lori": "ローリ"
+        "Bae-Luxe": "ベイラックス", "Roxy": "ロキシー", "Lori": "ローリ",
+        "Mandy": "マンディ", "Shirley": "シャーリー"
     ]
 
     /// Speaker gender goes to the model through the prompt, not by
