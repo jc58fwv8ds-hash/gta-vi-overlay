@@ -3035,9 +3035,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
                 // Note 2352 P0-5: what is on screen for a moment is not read.
                 // A new screen is read only when the next scan (0.8 s later)
                 // finds the same text again.
+                // Addendum 22: a menu list being browsed changes a
+                // few rows per step, so at the 0.6 bar two
+                // consecutive scans never matched while scrolling
+                // and settings showed nothing for minutes at a
+                // time (recording 214218, 2026-12-03 (Thu)).
+                // System screens take the persisted-fallback bar;
+                // a successful read still replaces wholesale.
+                let stableThreshold = screen.system ? 0.35 : 0.6
                 if blocks.count >= 1, totalChars >= 30,
                    !Self.fingerprintMatches(fingerprint, self.lastAutoReadFingerprint),
-                   Self.jaccard(texts, self.autoReadStableTexts) < 0.6,
+                   Self.jaccard(texts, self.autoReadStableTexts) < stableThreshold,
                    !gatePersisted {
                     self.autoReadStableTexts = texts
                     self.lastAutoReadAttemptAt = Date().addingTimeInterval(-1.7)
@@ -3110,6 +3118,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
                         return
                     }
                     if screen.phone || screen.system {
+                        if screen.system { self.lastSystemScreenAt = Date() }
                         self.logger.record("reading_screen_rules", fields: [
                             "phone_source": analysis.phoneRect != nil ? "image" : (screen.phone ? "text" : "none"),
                             "phone": screen.phone, "system": screen.system, "purple": analysis.purple,
@@ -3465,11 +3474,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
                 // (settings screen, 2026-12-03 (Thu): 30 chips in two
                 // minutes). Feeding an empty candidate still runs the
                 // clearing path for a chip left over from gameplay.
-                if self.menuScreenActive {
+                // Addendum 22: the system-screen flag joins the gate
+                // here — on scrolled settings lists the timed gate
+                // alone flickered off between scans and the chips
+                // leaked anyway (session 6D6DD721).
+                if self.menuScreenActive || self.systemScreenRecent {
                     self.logger.record("instruction_skipped_menu",
-                                       fields: ["candidates": candidates.count])
+                                       fields: ["candidates": candidates.count,
+                                                "system": self.systemScreenRecent])
                 }
-                self.handleInstructionCandidate(blocks: self.menuScreenActive ? [] : candidates,
+                self.handleInstructionCandidate(blocks: (self.menuScreenActive || self.systemScreenRecent) ? [] : candidates,
                                                 videoSize: videoSize)
                 self.handleMessageCard(blocks: cardBlocks, videoSize: videoSize)
             }
@@ -3745,6 +3759,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     /// screen stays dense; see noteScreenScanForMenu.
     private var menuScreenActiveUntil: Date = .distantPast
     private var menuScreenActive: Bool { Date() < menuScreenActiveUntil }
+    /// Addendum 22: the timed menu gate above flickers on system
+    /// screens — it needs two consecutive dense scans with a
+    /// matching fingerprint, and a settings list being scrolled
+    /// never matches, so the gate kept dropping between scans and
+    /// instruction chips leaked in bursts (session 6D6DD721,
+    /// 2026-12-03 (Thu)). The screen-rules pass runs on its own
+    /// cadence and flags these screens directly; remember when it
+    /// last did, and let the chip suppression ride on that too.
+    private var lastSystemScreenAt: Date = .distantPast
+    private var systemScreenRecent: Bool { Date().timeIntervalSince(lastSystemScreenAt) < 5 }
 
     /// A screen full of text blocks is reading-mode territory:
     /// its lines are not live dialogue. The dialogue log's last
