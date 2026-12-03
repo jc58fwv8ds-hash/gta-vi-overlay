@@ -495,7 +495,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     static func isPhoneSeparator(_ line: String) -> Bool {
         let t = cleanReadingLine(line).lowercased()
             .trimmingCharacters(in: CharacterSet(charactersIn: " :\u{FF1A}\u{30FB}-\u{2014}"))
-        return t == "new message" || t == "new messages"
+        if t == "new message" || t == "new messages" { return true }
+        // Addendum 23: the message LIST's section headings are UI
+        // chrome too. Glued onto the first row's block, "Messages"
+        // and "Suggested" were translated as part of the row and
+        // the plate came out as a two-row sticker reading
+        // "メッセージ：…" (session C6C784D5, 2026-12-03 (Thu)).
+        return ["messages", "suggested", "recent", "recents",
+                "conversations", "chats", "inbox", "contacts",
+                "favorites", "favourites"].contains(t)
     }
 
     /// A contact header line standing over a message ("Lucia (Yolanda
@@ -3119,6 +3127,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
                     }
                     if screen.phone || screen.system {
                         if screen.system { self.lastSystemScreenAt = Date() }
+                        if screen.phone { self.lastPhoneScreenAt = Date() }
                         self.logger.record("reading_screen_rules", fields: [
                             "phone_source": analysis.phoneRect != nil ? "image" : (screen.phone ? "text" : "none"),
                             "phone": screen.phone, "system": screen.system, "purple": analysis.purple,
@@ -3483,7 +3492,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
                                        fields: ["candidates": candidates.count,
                                                 "system": self.systemScreenRecent])
                 }
-                self.handleInstructionCandidate(blocks: (self.menuScreenActive || self.systemScreenRecent) ? [] : candidates,
+                // Addendum 23: a phone screen's text belongs to the
+                // phone plates alone. The instruction path kept
+                // translating it too, and the chips landed on the
+                // NEXT screen when the player navigated away
+                // (session C6C784D5).
+                if self.phoneScreenRecent {
+                    self.logger.record("instruction_skipped_phone",
+                                       fields: ["candidates": candidates.count])
+                }
+                self.handleInstructionCandidate(blocks: (self.menuScreenActive || self.systemScreenRecent || self.phoneScreenRecent) ? [] : candidates,
                                                 videoSize: videoSize)
                 self.handleMessageCard(blocks: cardBlocks, videoSize: videoSize)
             }
@@ -3769,6 +3787,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     /// last did, and let the chip suppression ride on that too.
     private var lastSystemScreenAt: Date = .distantPast
     private var systemScreenRecent: Bool { Date().timeIntervalSince(lastSystemScreenAt) < 5 }
+    /// Addendum 23: the same memory for phone screens. The
+    /// instruction scan kept translating the phone's own text and
+    /// showing it as chips next to (and after) the phone plates —
+    /// the conversation's lines reappeared as chips over the
+    /// message list the player had already navigated to
+    /// (session C6C784D5, 2026-12-03 (Thu)).
+    private var lastPhoneScreenAt: Date = .distantPast
+    private var phoneScreenRecent: Bool { Date().timeIntervalSince(lastPhoneScreenAt) < 5 }
 
     /// A screen full of text blocks is reading-mode territory:
     /// its lines are not live dialogue. The dialogue log's last
@@ -4933,7 +4959,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
                 !block.source.contains("\n") && ReadingLayout.looksLikeName(block.source)
                     && !Self.isPhoneSeparator(block.source)
             }.max { $0.bounds.maxY < $1.bounds.maxY }
-            let contact = heading.flatMap { $0.bounds.maxY >= phone.maxY - phone.height * 0.35 ? $0.translation : nil }
+            // Addendum 23: on the message LIST every row is a name
+            // plus a preview; there is no single contact. The pick
+            // above chose one row's name at random (the selected
+            // row, Donnie) and plateText stamped it onto another
+            // row's plate — Andy's line went out as ドニー：…
+            // (session C6C784D5, 2026-12-03 (Thu)). Three or more
+            // name-headed blocks means a list: no contact prefix.
+            let nameHeaded = useful.filter { block in
+                let first = block.source.components(separatedBy: "\n").first ?? ""
+                return ReadingLayout.looksLikeName(first) && !Self.isPhoneSeparator(first)
+            }
+            let contact = nameHeaded.count >= 3 ? nil
+                : heading.flatMap { $0.bounds.maxY >= phone.maxY - phone.height * 0.35 ? $0.translation : nil }
             let messages = useful.filter { block in
                 !(block.source == heading?.source && block.bounds == heading?.bounds)
                     && !(!block.source.contains("\n") && ReadingLayout.looksLikeName(block.source))

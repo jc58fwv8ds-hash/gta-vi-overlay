@@ -819,7 +819,12 @@ final class PlamoTranslator {
     /// style, so fix the recurring ones deterministically on the
     /// way out. Grow this table from observed misspellings only.
     private static let katakanaCorrections: [(String, String)] = [
-        ("ウォードローブ", "ワードローブ")
+        ("ウォードローブ", "ワードローブ"),
+        // Addendum 23: Fleeca came back フリーカ from the model
+        // while the term dictionary (the user's glossary) fixes
+        // Fleeca Bank as フリーサ銀行 — the same bank under two
+        // spellings on one screen (user report, 2026-12-03 (Thu)).
+        ("フリーカ", "フリーサ")
     ]
 
     private static func correctKatakana(_ text: String) -> String {

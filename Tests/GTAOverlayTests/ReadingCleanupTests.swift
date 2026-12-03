@@ -728,6 +728,26 @@ final class ReadingCleanupTests: XCTestCase {
     // the bar cutscene (recording 215935) — a known character's name
     // over a sentence, mid-screen — is detected; signage, strangers
     // and the subtitle band are not.
+    func testAddendum23PhoneListHeadings() {
+        // The message list's section headings are separators:
+        // glued onto a row they were translated as part of it and
+        // the plate came out as 「メッセージ：…」 (addendum 23).
+        XCTAssertTrue(AppDelegate.isPhoneSeparator("Messages"))
+        XCTAssertTrue(AppDelegate.isPhoneSeparator("Suggested"))
+        XCTAssertFalse(AppDelegate.isPhoneSeparator("Messages from Cal"))
+        // A list row block loses its heading line and keeps
+        // name + preview together for its plate.
+        let rows = AppDelegate.phoneBlocks([
+            ScreenOCR.Block(text: "Suggested\nLucia\nTired af, literally just h...",
+                            bounds: CGRect(x: 0.36, y: 0.62, width: 0.26, height: 0.09)),
+            ScreenOCR.Block(text: "Messages\nRusty Anchor\nGot it. Won't happen a...",
+                            bounds: CGRect(x: 0.36, y: 0.50, width: 0.26, height: 0.09))]).map(\.text)
+        XCTAssertFalse(rows.contains { $0.contains("Suggested") })
+        XCTAssertFalse(rows.contains { $0.contains("Messages") })
+        XCTAssertTrue(rows.contains { $0.contains("Lucia") && $0.contains("Tired af") })
+        XCTAssertTrue(rows.contains { $0.contains("Rusty Anchor") && $0.contains("Got it") })
+    }
+
     func testAddendum19MessageCard() {
         let card = AppDelegate.messageCardBlocks([
             ScreenOCR.Block(text: "Lucia\nHey babe! This my new number\n– Lucia Caminos.",
