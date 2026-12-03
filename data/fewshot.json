@@ -378,5 +378,13 @@
  {
   "user": "Brian: Hello... You must be the lady of the hour. Lucia, right?",
   "assistant": "ブライアン：やあ……今日の主役は君だな。ルシアだろ？"
+ },
+ {
+  "user": "Lucia: Oh my God, stop.. meet me at the bank, okay? There's a Fleeca off the Highway.",
+  "assistant": "ルシア：もうやめて……銀行で待ち合わせして、いい？ハイウェイ沿いにフリーサがあるわ。"
+ },
+ {
+  "user": "Mattia: Thanks for looking out for my girl when she was in that\nplace.",
+  "assistant": "マッティア：彼女があそこにいた時、面倒を見てくれてありがとな。"
  }
 ]
