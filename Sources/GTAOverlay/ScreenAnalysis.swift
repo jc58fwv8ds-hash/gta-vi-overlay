@@ -102,11 +102,17 @@ enum ScreenAnalysis {
 /// BACK) and list headings only appear there, and its text stands in one
 /// narrow column; from those the phone's area is estimated.
 enum PhoneCues {
+    /// Headings of the phone's message apps: one of these on its own
+    /// line is the phone, nothing else in the game uses them.
     static let headings: Set<String> = ["new messages", "messages", "suggested", "contacts", "recent",
-                                        "favorites", "conversations", "inbox", "chats",
-                                        // The phone's home screen (addendum 3: not found there,
-                                        // a truck's "BLACK HOLES" was read as 「アホ。」).
-                                        "notifications", "reminders", "calendar", "camera", "gallery"]
+                                        "favorites", "conversations", "inbox", "chats"]
+    /// The phone's home-screen app names (addendum 3: not found there,
+    /// a truck's "BLACK HOLES" was read as 「アホ。」). Addendum 21:
+    /// these are also ordinary words on the game's own settings pages
+    /// ("Camera" is a settings item), so one stray name proves
+    /// nothing — the home screen shows several app labels at once,
+    /// so two or more distinct names are required.
+    static let appNames: Set<String> = ["notifications", "reminders", "calendar", "camera", "gallery"]
 
     static func isPhone(_ blocks: [ScreenOCR.Block]) -> Bool {
         let lines = blocks.flatMap { $0.text.components(separatedBy: "\n") }
@@ -114,6 +120,7 @@ enum PhoneCues {
                 .filter { $0.contains(where: \.isLetter) && $0.count > 1 }.joined(separator: " ") }
         let words = Set(lines.flatMap { $0.split(separator: " ").map(String.init) })
         if lines.contains(where: { headings.contains($0) }) { return true }
+        if Set(lines.filter { appNames.contains($0) }).count >= 2 { return true }
         return words.contains("send") && (words.contains("scroll") || words.contains("back"))
     }
 

@@ -276,7 +276,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             let inside = blocks.filter { rect.contains(CGPoint(x: $0.bounds.midX, y: $0.bounds.midY)) }
             if inside.count >= 2 { kept = inside; phoneRect = rect }
         }
-        if phoneRect == nil, PhoneCues.isPhone(blocks), let rect = PhoneCues.estimatedRect(blocks) {
+        // Addendum 21: on a purple system screen the text cues do not
+        // get to claim the phone. The game's own settings pages are
+        // purple end to end and hold phone-shaped words (a "Camera"
+        // item, a BACK prompt), and their left column fits the
+        // estimated-rect shape — on 2026-12-03 (Thu) the settings
+        // screen flip-flopped between phone plates and the book view
+        // for minutes. The image test (a bright portrait rectangle
+        // standing in a scene) may still claim the phone here; a
+        // column of menu text may not.
+        if phoneRect == nil, !analysis.purple, PhoneCues.isPhone(blocks), let rect = PhoneCues.estimatedRect(blocks) {
             let inside = blocks.filter { rect.contains(CGPoint(x: $0.bounds.midX, y: $0.bounds.midY)) }
             if inside.count >= 2 { kept = inside; phoneRect = rect }
         }
@@ -3062,7 +3071,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
                     // A purple console settings / store screen gets the
                     // full-picture reading view too, never a scrap panel
                     // (note 0746, continuing 0232's fragment rule).
-                    let bookMode = Self.isBookScreen(blocks) || (screen.system && analysis.purple)
+                    // Addendum 21: purple system screens are menus,
+                    // not books. This clause sent every purple screen
+                    // (the game's own settings included — its UI is
+                    // purple end to end) to the book view, against the
+                    // standing decision that menus and settings are
+                    // covered in place (note 2026-12-01-0019).
+                    let bookMode = Self.isBookScreen(blocks)
                     let bookPage = Self.isBookScreen(blocks)
                     // Not book pages: screen controls and OCR scraps are not
                     // read at all (note 2352 P1-7, P1-8).
@@ -3442,7 +3457,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
                 self.revalidateReadingChips(screenFingerprint: screenFingerprint)
                 self.instructionObstacles = blocks.map(\.bounds)
                 if promptsSeen { self.promptSeenAt = Date() }
-                self.handleInstructionCandidate(blocks: candidates,
+                // Addendum 21: while a menu owns the screen, its text
+                // is the reading display's job (cover plates, the
+                // bottom prompt rows included). The instruction chips
+                // also fired on the same items, translated them a
+                // second time and stacked the results over the plates
+                // (settings screen, 2026-12-03 (Thu): 30 chips in two
+                // minutes). Feeding an empty candidate still runs the
+                // clearing path for a chip left over from gameplay.
+                if self.menuScreenActive {
+                    self.logger.record("instruction_skipped_menu",
+                                       fields: ["candidates": candidates.count])
+                }
+                self.handleInstructionCandidate(blocks: self.menuScreenActive ? [] : candidates,
                                                 videoSize: videoSize)
                 self.handleMessageCard(blocks: cardBlocks, videoSize: videoSize)
             }
@@ -3453,6 +3480,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         blocks candidates: [(text: String, bounds: CGRect)],
         videoSize: CGSize) {
         let text = candidates.map(\.text).joined(separator: "\n")
+        // Addendum 21 backstop: a candidate taller than six lines is
+        // a screenful of menu items the watch bands swept up, not a
+        // prompt. Real prompts (a tutorial box, a prompt row, a
+        // choice list) stay well under that.
+        if text.components(separatedBy: "\n").count > 6 {
+            logger.record("instruction_skipped_tall",
+                          fields: ["lines": text.components(separatedBy: "\n").count])
+            return handleInstructionCandidate(blocks: [], videoSize: videoSize)
+        }
         guard !candidates.isEmpty else {
             instructionCandidateText = ""
             if instructionOverlayShown || !instructionTranslatingText.isEmpty {

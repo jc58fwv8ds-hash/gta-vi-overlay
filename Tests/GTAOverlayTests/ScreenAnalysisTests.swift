@@ -259,9 +259,52 @@ final class ScreenAnalysisTests: XCTestCase {
         ]
         XCTAssertEqual(AppDelegate.phoneBlocks(phoneLines).map(\.text),
                        ["Don't clog the toilet\nagain", "Get there when I get\nthere"])
-        XCTAssertTrue(PhoneCues.isPhone([ScreenOCR.Block(text: "5 Notifications", bounds: .zero)]))
+        // Addendum 21: one app name alone no longer proves the phone
+        // (a settings page holds a "Camera" item); the home screen
+        // shows several app labels at once.
+        XCTAssertTrue(PhoneCues.isPhone([ScreenOCR.Block(text: "5 Notifications", bounds: .zero),
+                                         ScreenOCR.Block(text: "Camera", bounds: .zero)]))
         XCTAssertEqual(AppDelegate.lookupTermForTest("MOVE C"), "移動")
         XCTAssertEqual(AppDelegate.lookupTermForTest("REST"), "休む")
         XCTAssertEqual(AppDelegate.lookupTermForTest("OBJECTIVE / MINIMAP"), "目標 / ミニマップ")
+    }
+
+    /// Addendum 21 (2026-12-03 (Thu), live): the game's own settings
+    /// screen is purple end to end, holds a "Camera" item and a BACK
+    /// prompt, and its left column fits the text-cue phone shape — it
+    /// was laid out as phone plates, alternating with the book view.
+    /// A purple screen is a system / menu screen: text cues may not
+    /// claim the phone there, and a single app name proves nothing
+    /// anywhere. The image test (a bright portrait rectangle) still
+    /// claims the phone on a purple scene.
+    func testAddendum21SettingsScreenIsNotPhone() {
+        let settings = [
+            ScreenOCR.Block(text: "SETTINGS", bounds: CGRect(x: 0.08, y: 0.88, width: 0.20, height: 0.03)),
+            ScreenOCR.Block(text: "GAMEPLAY", bounds: CGRect(x: 0.30, y: 0.88, width: 0.12, height: 0.03)),
+            ScreenOCR.Block(text: "Aim Assist Strength", bounds: CGRect(x: 0.08, y: 0.62, width: 0.25, height: 0.03)),
+            ScreenOCR.Block(text: "Camera", bounds: CGRect(x: 0.08, y: 0.55, width: 0.15, height: 0.03)),
+            ScreenOCR.Block(text: "Shooting Assist", bounds: CGRect(x: 0.08, y: 0.48, width: 0.20, height: 0.03)),
+            ScreenOCR.Block(text: "RESTORE DEFAULT • BACK", bounds: CGRect(x: 0.55, y: 0.05, width: 0.35, height: 0.03)),
+        ]
+        let ruled = AppDelegate.applyScreenRules(settings, analysis: .init(purple: true, phoneRect: nil))
+        XCTAssertFalse(ruled.phone)
+        XCTAssertTrue(ruled.system)
+        XCTAssertNil(ruled.phoneRect)
+        // The same blocks off a purple scene: a lone "Camera" is not
+        // the phone either (addendum 21 cue hardening).
+        XCTAssertFalse(PhoneCues.isPhone(settings))
+        XCTAssertFalse(PhoneCues.isPhone([ScreenOCR.Block(text: "Camera", bounds: .zero)]))
+        XCTAssertTrue(PhoneCues.isPhone([ScreenOCR.Block(text: "Camera", bounds: .zero),
+                                         ScreenOCR.Block(text: "Gallery", bounds: .zero)]))
+        XCTAssertTrue(PhoneCues.isPhone([ScreenOCR.Block(text: "Messages", bounds: .zero)]))
+        XCTAssertTrue(PhoneCues.isPhone([ScreenOCR.Block(text: "SEND", bounds: .zero),
+                                         ScreenOCR.Block(text: "SCROLL", bounds: .zero)]))
+        // The image test still wins on a purple scene.
+        let phone = CGRect(x: 0.4, y: 0.2, width: 0.2, height: 0.7)
+        let held = [ScreenOCR.Block(text: "Shirley\nSorry Shirley we'll keep it down.", bounds: CGRect(x: 0.42, y: 0.6, width: 0.15, height: 0.05)),
+                    ScreenOCR.Block(text: "So is it a party??? Can I come by??", bounds: CGRect(x: 0.42, y: 0.4, width: 0.15, height: 0.08))]
+        let byImage = AppDelegate.applyScreenRules(held, analysis: .init(purple: true, phoneRect: phone))
+        XCTAssertTrue(byImage.phone)
+        XCTAssertNotNil(byImage.phoneRect)
     }
 }
