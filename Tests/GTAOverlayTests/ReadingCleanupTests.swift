@@ -360,13 +360,13 @@ final class ReadingCleanupTests: XCTestCase {
         let data = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
             .deletingLastPathComponent().appendingPathComponent("data")
         let pairs = PlamoTranslator.loadFewShot(from: data.appendingPathComponent("fewshot.json"))
-        XCTAssertEqual(pairs.count, 232)   // 58 pairs at 1025, +2 at 2352 P1-9, +18 at addendum 7, +1 at addendum 8, +1 at addendum 11, +3 at addendum 20, +5 live fixes 2026-12-03 (Thu), +1 at addendum 23 follow-up, +1 Mattia live fix 2026-12-03 (Thu)
+        XCTAssertEqual(pairs.count, 286)   // 58 pairs at 1025, +2 at 2352 P1-9, +18 at addendum 7, +1 at addendum 8, +1 at addendum 11, +3 at addendum 20, +5 live fixes 2026-12-03 (Thu), +1 at addendum 23 follow-up, +1 Mattia live fix 2026-12-03 (Thu)
         XCTAssertEqual(pairs.first?["content"], "Manager: Please, no... don't do this to me!")
         XCTAssertTrue(pairs.contains { $0["content"] == "スキューバ一式、船に置いてきたぜ。いい狩りをな！" })
         XCTAssertTrue(pairs.contains { $0["content"] == "ジェイソン：文句なしだろ。" })
         XCTAssertTrue(pairs.contains { $0["content"] == "ブライアン：やあ……今日の主役は君だな。ルシアだろ？" })
         XCTAssertTrue(pairs.contains { $0["content"] == "ルシア：もうやめて……銀行で待ち合わせして、いい？ハイウェイ沿いにフリーサがあるわ。" })
-        XCTAssertEqual(pairs.last?["content"], "賄賂を断る")
+        XCTAssertEqual(pairs.last?["content"], "仮釈放執行官：天気で痛むんだよ、分かるだろ？")
         // The synced copy the app reads is the same file.
         XCTAssertEqual(PlamoTranslator.fewShotExamples, pairs)
 

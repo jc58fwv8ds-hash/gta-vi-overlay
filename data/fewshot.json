@@ -490,5 +490,113 @@
  {
   "user": "DECLINE BRIBE",
   "assistant": "賄賂を断る"
+ },
+ {
+  "user": "Cal: Well. I think I earned myself a beer!",
+  "assistant": "カル：まあ。ビール一杯分は働いたな！"
+ },
+ {
+  "user": "Brian: Alright, we have a window-",
+  "assistant": "ブライアン：よし、チャンスが――"
+ },
+ {
+  "user": "Jason: You're not going anywhere with that homing beacon strapped to your ankle.",
+  "assistant": "ジェイソン：足首にあの発信機を付けたままじゃ、どこにも行けない。"
+ },
+ {
+  "user": "Cal: Hey, didn't you tell me that she bailed on your ass",
+  "assistant": "カル：おい、あいつがお前を見捨てたって言っただろ？"
+ },
+ {
+  "user": "Cal: Are you gonna clean this thing or are you in your diva phase?",
+  "assistant": "カル：これを掃除するのか、それとも気分屋モードか？"
+ },
+ {
+  "user": "Cal: Clean her up.",
+  "assistant": "カル：船をきれいにしろ。"
+ },
+ {
+  "user": "Brian: Now I got the Kingfishers in one ear, him in the other.",
+  "assistant": "ブライアン：今や片耳ではキングフィッシャーズ、もう片方ではあいつの声だ。"
+ },
+ {
+  "user": "Jason: How's the ankle monitor?",
+  "assistant": "ジェイソン：足首のモニターはどうだ？"
+ },
+ {
+  "user": "Lucia: Quiet. No one's blowing up my phone, either.",
+  "assistant": "ルシア：静かよ。誰も電話してきてないし。"
+ },
+ {
+  "user": "Jason: That's got to be them. I'm gonna land.",
+  "assistant": "ジェイソン：あいつらに違いない。着水する。"
+ },
+ {
+  "user": "Lucia: Yo, you got a spare piece?",
+  "assistant": "ルシア：おい、予備の銃あるか？"
+ },
+ {
+  "user": "Jason: Get us out of here! Punch it!",
+  "assistant": "ジェイソン：ここから出してくれ！飛ばせ！"
+ },
+ {
+  "user": "Jason: Pull the stick. We gotta get airborne!",
+  "assistant": "ジェイソン：スティックを引け。飛び立たなきゃ！"
+ },
+ {
+  "user": "Jason: Yeah, yeah, they'll fish it out.",
+  "assistant": "ジェイソン：ああ、ああ、あいつらが拾い上げるさ。"
+ },
+ {
+  "user": "Lucia: I got like thirty missed calls from my P.O.",
+  "assistant": "ルシア：保護観察官から30件くらい不在着信があったわ。"
+ },
+ {
+  "user": "Jason: Fuck, Lu! Is your ankle monitor going off?",
+  "assistant": "ジェイソン：クソッ、ルー！足首のモニターが鳴ってるのか？"
+ },
+ {
+  "user": "Parole Officer: Get 'em on.",
+  "assistant": "仮釈放執行官：手錠をかけろ。"
+ },
+ {
+  "user": "Lucia: Y-yes, I do- we do! Thanks so much.",
+  "assistant": "ルシア：は、はい、分かります、私たちも！本当にありがとうございます。"
+ },
+ {
+  "user": "Jason: Hey, Tommy should be up, let's FruitFace him.",
+  "assistant": "ジェイソン：おい、トミーが起きてるはずだ。FruitFaceで電話しよう。"
+ },
+ {
+  "user": "Lucia: and we know that we can take care of him.\nUntil it feels real.",
+  "assistant": "ルシア：それに、彼の世話は私たちでできるって分かってる。本物に感じられるまではね。"
+ },
+ {
+  "user": "Stranger: Yo, stop hoggin' it!",
+  "assistant": "見知らぬ男：おい、独り占めするな！"
+ },
+ {
+  "user": "Jason: No coke... shit...",
+  "assistant": "ジェイソン：コカインなし……クソ……"
+ },
+ {
+  "user": "Lucia: Meditate.",
+  "assistant": "ルシア：瞑想。"
+ },
+ {
+  "user": "Jason: Meditate?",
+  "assistant": "ジェイソン：瞑想？"
+ },
+ {
+  "user": "Jason: Okay, grab the bricks from the back and split 'em.",
+  "assistant": "ジェイソン：よし、奥からブツの塊を持ってきて分けてくれ。"
+ },
+ {
+  "user": "Lucia: I don- I don't get really good service out here, so...",
+  "assistant": "ルシア：ここ、電波があまり良くないから……"
+ },
+ {
+  "user": "Parole Officer: It plays up in the weather, you know?",
+  "assistant": "仮釈放執行官：天気で痛むんだよ、分かるだろ？"
  }
 ]
