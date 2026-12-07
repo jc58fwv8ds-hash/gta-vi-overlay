@@ -1433,9 +1433,17 @@ final class CaptureSource: NSObject, InputSource, AVCaptureVideoDataOutputSample
             forName: .AVCaptureSessionRuntimeError, object: session, queue: nil
         ) { [weak self] note in
             guard let self, !self.stopped else { return }
-            let message = (note.userInfo?[AVCaptureSessionErrorKey] as? Error)?
-                .localizedDescription ?? "unknown"
-            self.onDiagnostic?("capture_runtime_error", ["reason": message])
+            let nsError = note.userInfo?[AVCaptureSessionErrorKey] as? NSError
+            let message = nsError?.localizedDescription ?? "unknown"
+            // Domain and code, not just the localized sentence: on
+            // 2026-12-07 a generic "could not be completed" hid which
+            // layer had failed for a whole evening (addendum 27).
+            var fields: [String: Any] = ["reason": message]
+            if let nsError {
+                fields["domain"] = nsError.domain
+                fields["code"] = nsError.code
+            }
+            self.onDiagnostic?("capture_runtime_error", fields)
             self.sessionQueue.async { [weak self] in
                 guard let self, !self.stopped else { return }
                 // The error notification is authoritative: restart

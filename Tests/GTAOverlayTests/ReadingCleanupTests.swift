@@ -361,6 +361,13 @@ final class ReadingCleanupTests: XCTestCase {
             .deletingLastPathComponent().appendingPathComponent("data")
         let pairs = PlamoTranslator.loadFewShot(from: data.appendingPathComponent("fewshot.json"))
         XCTAssertEqual(pairs.count, 286)   // 58 pairs at 1025, +2 at 2352 P1-9, +18 at addendum 7, +1 at addendum 8, +1 at addendum 11, +3 at addendum 20, +5 live fixes 2026-12-03 (Thu), +1 at addendum 23 follow-up, +1 Mattia live fix 2026-12-03 (Thu)
+        // Addendum 27 tripwire: the subtitle prompt is every pair,
+        // templated -- 286 messages measured 4,677 tokens (~16/message).
+        // The Plamo server context is 16,384 (PlamoTranslator.start);
+        // 800 messages is roughly 13,000 tokens, leaving room for the
+        // input line and the reply. If this fires, raise the context
+        // there instead of letting subtitles fail silently again.
+        XCTAssertLessThanOrEqual(pairs.count, 800)
         XCTAssertEqual(pairs.first?["content"], "Manager: Please, no... don't do this to me!")
         XCTAssertTrue(pairs.contains { $0["content"] == "スキューバ一式、船に置いてきたぜ。いい狩りをな！" })
         XCTAssertTrue(pairs.contains { $0["content"] == "ジェイソン：文句なしだろ。" })

@@ -183,7 +183,7 @@ final class GemmaEngine {
         ] as [String: Any])
         let (data, response) = try await URLSession.shared.data(for: request)
         let status = (response as? HTTPURLResponse)?.statusCode ?? 0
-        guard status == 200 else { throw TranslationError.badResponse(status) }
+        guard status == 200 else { throw TranslationError.badResponse(status, nil) }
         let decoded = try JSONDecoder().decode(Response.self, from: data)
         guard let content = decoded.choices.first?.message.content else { throw TranslationError.emptyTranslation }
         let cleaned = Self.stripThinking(content).trimmingCharacters(in: .whitespacesAndNewlines)

@@ -5,7 +5,7 @@ enum TranslationError: LocalizedError {
     case missingModel(String)
     case missingRuntime
     case serverNotReady
-    case badResponse(Int)
+    case badResponse(Int, String?)
     case emptyTranslation
     case untranslatedOutput
     case incompleteTranslation(Int, Int)
@@ -18,7 +18,7 @@ enum TranslationError: LocalizedError {
         case .missingModel(let path): "Plamo GGUF not found: \(path)"
         case .missingRuntime: "llama-server not found. Install llama.cpp with Homebrew."
         case .serverNotReady: "llama-server did not become ready within 30 seconds."
-        case .badResponse(let status): "llama-server returned HTTP \(status)."
+        case .badResponse(let status, let message): "llama-server returned HTTP \(status)." + (message.map { " Server said: \($0)" } ?? "")
         case .emptyTranslation: "Plamo returned an empty translation."
         case .untranslatedOutput: "Plamo returned text without Japanese characters."
         case .incompleteTranslation(let expected, let actual):
@@ -30,6 +30,19 @@ enum TranslationError: LocalizedError {
         case .serverTerminated:
             "The translation server was stopped for shutdown."
         }
+    }
+}
+
+extension TranslationError {
+    /// The `error.message` of a llama-server JSON error body, when the
+    /// body has one (addendum 27: an HTTP 400 alone hid a context-size
+    /// overflow -- 4,677 prompt tokens against a 4,096 context --
+    /// behind an evening of silently untranslated subtitles).
+    static func serverMessage(from data: Data) -> String? {
+        guard let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let error = object["error"] as? [String: Any],
+              let message = error["message"] as? String else { return nil }
+        return message
     }
 }
 
@@ -267,9 +280,11 @@ final class PlamoTranslator {
         let process = Process()
         process.executableURL = URL(fileURLWithPath: executable)
         process.arguments = [
-            // 4096 (was 2048): the example pairs alone are ~1,500
-            // tokens now (2026-11-29).
-            "-m", modelURL.path, "-c", "4096", "--host", "127.0.0.1", "--port", String(port),
+            // 16384 (was 4096): at 143 few-shot pairs the subtitle
+            // prompt measured 4,677 tokens -- over the old context, so
+            // every request failed HTTP 400 and subtitles silently
+            // fell back to untranslated (2026-12-07, addendum 27).
+            "-m", modelURL.path, "-c", "16384", "--host", "127.0.0.1", "--port", String(port),
             "--alias", "plamo-3-translate", "--jinja", "--no-prefill-assistant"
         ]
         try process.run()
@@ -748,7 +763,7 @@ final class PlamoTranslator {
         ] as [String: Any])
         let (data, response) = try await URLSession.shared.data(for: request)
         let status = (response as? HTTPURLResponse)?.statusCode ?? 0
-        guard status == 200 else { throw TranslationError.badResponse(status) }
+        guard status == 200 else { throw TranslationError.badResponse(status, TranslationError.serverMessage(from: data)) }
         let decoded = try JSONDecoder().decode(ChatResponse.self, from: data)
         guard let translation = decoded.choices.first?.message.content?
             .trimmingCharacters(in: .whitespacesAndNewlines), !translation.isEmpty else {
