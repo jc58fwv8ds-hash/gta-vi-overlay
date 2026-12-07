@@ -482,5 +482,13 @@
  {
   "user": "Jason: I'll get it.",
   "assistant": "ジェイソン：俺が出すよ。"
+ },
+ {
+  "user": "ACCEPT BRIBE",
+  "assistant": "賄賂を受け取る"
+ },
+ {
+  "user": "DECLINE BRIBE",
+  "assistant": "賄賂を断る"
  }
 ]
