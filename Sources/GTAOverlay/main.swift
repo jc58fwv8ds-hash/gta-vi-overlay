@@ -4925,7 +4925,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         var grouped: [(key: String, source: String, bounds: CGRect)] = []
         let resolved = messages.map { (block: $0, key: phoneMemoryKey(for: $0.text)) }
         for (block, ownKey) in resolved {
-            let key = ownKey ?? resolved.first { $0.key != nil && Self.overlapsVertically($0.block.bounds, block.bounds) }?.key
+            // Addendum 26: adoption is for a PIECE of a known message
+            // (the OCR cut one bubble in two). A block holding MORE
+            // words than the remembered message is not a piece: on
+            // 2026-12-07 the two reply choices were read as one block,
+            // adopted one choice's key, and a single plate covered
+            // both choices with that choice's translation alone, so
+            // the player could not tell the options apart.
+            let key = ownKey ?? resolved.first { candidate in
+                guard let candidateKey = candidate.key,
+                      Self.overlapsVertically(candidate.block.bounds, block.bounds) else { return false }
+                return block.text.split(whereSeparator: { $0 == " " || $0 == "\n" }).count
+                    <= candidateKey.split(separator: " ").count
+            }?.key
             guard let key else {
                 logger.record("phone_message_dropped", fields: ["reason": "no_translation", "source": block.text])
                 continue
