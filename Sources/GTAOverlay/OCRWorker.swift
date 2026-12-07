@@ -168,78 +168,96 @@ func runOCRWorker(kind: String) -> Never {
         ? SubtitleOCR(japanese: kind == "subtitle-ja") : nil
     let screen: ScreenOCR? = kind == "screen" ? ScreenOCR() : nil
     let input: Int32 = 0, output: Int32 = 1
+    // Addendum 24: every request runs inside its own autorelease pool.
+    // Vision and CoreGraphics hand back autoreleased objects, and this
+    // loop never returns to a run loop that would drain them - live on
+    // 2026-12-07 the screen worker grew about 1.1 GB/min to 8.3 GB,
+    // and the swap pressure stuttered the whole machine.
     while true {
-        guard let header = OCRWorkerWire.readExactly(input, 33),
-              Array(header[0..<4]) == OCRWorkerWire.requestMagic else { exit(0) }
-        let id = OCRWorkerWire.u32(header, at: 4)
-        let op = OCRWorkerWire.Op(rawValue: header[8]) ?? .ping
-        let width = Int(OCRWorkerWire.u32(header, at: 9))
-        let height = Int(OCRWorkerWire.u32(header, at: 13))
-        let bytesPerRow = Int(OCRWorkerWire.u32(header, at: 17))
-        let bitmapInfo = OCRWorkerWire.u32(header, at: 21)
-        let nameLength = Int(OCRWorkerWire.u32(header, at: 25))
-        let length = Int(OCRWorkerWire.u32(header, at: 29))
-        var colorSpaceName = CGColorSpace.sRGB as String
-        if nameLength > 0 {
-            guard let bytes = OCRWorkerWire.readExactly(input, nameLength) else { exit(0) }
-            colorSpaceName = String(decoding: bytes, as: UTF8.self)
+        let served = autoreleasepool { () -> Bool in
+            serveOCRWorkerRequest(kind: kind, subtitle: subtitle, screen: screen,
+                                  input: input, output: output)
         }
-        var payload = Data()
-        if length > 0 {
-            guard let bytes = OCRWorkerWire.readExactly(input, length) else { exit(0) }
-            payload = Data(bytes)
-        }
-        var reply: [String: Any] = ["pid": Int(getpid())]
-        switch op {
-        case .ping:
-            reply["status"] = "ok"
-        case .hang:
-            while true { sleep(3600) }
-        case .recognize:
-            let started = CFAbsoluteTimeGetCurrent()
-            guard let image = OCRWorkerWire.image(width: width, height: height,
-                                                  bytesPerRow: bytesPerRow, bitmapInfo: bitmapInfo,
-                                                  colorSpaceName: colorSpaceName,
-                                                  data: payload) else {
-                reply["status"] = "error"
-                reply["error"] = "bad image"
-                break
-            }
-            do {
-                if let subtitle {
-                    let result = try subtitle.recognize(image)
-                    reply["status"] = "ok"
-                    reply["text"] = result.text
-                    reply["confidence"] = Double(result.confidence)
-                    reply["top"] = Double(result.top)
-                    reply["ocr_ms"] = result.ocrMilliseconds
-                    reply["boxes"] = result.lineBoxes
-                } else if let screen {
-                    let blocks = try screen.recognizeBlocks(image)
-                    reply["status"] = "ok"
-                    reply["blocks"] = blocks.map {
-                        ["text": $0.text, "x": $0.bounds.minX, "y": $0.bounds.minY,
-                         "w": $0.bounds.width, "h": $0.bounds.height]
-                    }
-                } else {
-                    reply["status"] = "error"
-                    reply["error"] = "unknown kind \(kind)"
-                }
-            } catch VisionGateError.busy {
-                reply["status"] = "busy"
-            } catch {
-                reply["status"] = "error"
-                reply["error"] = error.localizedDescription
-            }
-            reply["worker_ms"] = (CFAbsoluteTimeGetCurrent() - started) * 1_000
-        }
-        let json = (try? JSONSerialization.data(withJSONObject: reply)) ?? Data("{}".utf8)
-        var frame = Data(OCRWorkerWire.responseMagic)
-        OCRWorkerWire.appendU32(id, to: &frame)
-        OCRWorkerWire.appendU32(UInt32(json.count), to: &frame)
-        frame.append(json)
-        guard OCRWorkerWire.writeAll(output, frame) else { exit(0) }
+        if !served { exit(0) }
     }
+}
+
+/// Serves one worker request; returns false when the worker should
+/// exit (input closed, a short read, or an unrecoverable write).
+private func serveOCRWorkerRequest(kind: String, subtitle: SubtitleOCR?,
+                                   screen: ScreenOCR?, input: Int32,
+                                   output: Int32) -> Bool {
+    guard let header = OCRWorkerWire.readExactly(input, 33),
+          Array(header[0..<4]) == OCRWorkerWire.requestMagic else { return false }
+    let id = OCRWorkerWire.u32(header, at: 4)
+    let op = OCRWorkerWire.Op(rawValue: header[8]) ?? .ping
+    let width = Int(OCRWorkerWire.u32(header, at: 9))
+    let height = Int(OCRWorkerWire.u32(header, at: 13))
+    let bytesPerRow = Int(OCRWorkerWire.u32(header, at: 17))
+    let bitmapInfo = OCRWorkerWire.u32(header, at: 21)
+    let nameLength = Int(OCRWorkerWire.u32(header, at: 25))
+    let length = Int(OCRWorkerWire.u32(header, at: 29))
+    var colorSpaceName = CGColorSpace.sRGB as String
+    if nameLength > 0 {
+        guard let bytes = OCRWorkerWire.readExactly(input, nameLength) else { return false }
+        colorSpaceName = String(decoding: bytes, as: UTF8.self)
+    }
+    var payload = Data()
+    if length > 0 {
+        guard let bytes = OCRWorkerWire.readExactly(input, length) else { return false }
+        payload = Data(bytes)
+    }
+    var reply: [String: Any] = ["pid": Int(getpid())]
+    switch op {
+    case .ping:
+        reply["status"] = "ok"
+    case .hang:
+        while true { sleep(3600) }
+    case .recognize:
+        let started = CFAbsoluteTimeGetCurrent()
+        guard let image = OCRWorkerWire.image(width: width, height: height,
+                                              bytesPerRow: bytesPerRow, bitmapInfo: bitmapInfo,
+                                              colorSpaceName: colorSpaceName,
+                                              data: payload) else {
+            reply["status"] = "error"
+            reply["error"] = "bad image"
+            break
+        }
+        do {
+            if let subtitle {
+                let result = try subtitle.recognize(image)
+                reply["status"] = "ok"
+                reply["text"] = result.text
+                reply["confidence"] = Double(result.confidence)
+                reply["top"] = Double(result.top)
+                reply["ocr_ms"] = result.ocrMilliseconds
+                reply["boxes"] = result.lineBoxes
+            } else if let screen {
+                let blocks = try screen.recognizeBlocks(image)
+                reply["status"] = "ok"
+                reply["blocks"] = blocks.map {
+                    ["text": $0.text, "x": $0.bounds.minX, "y": $0.bounds.minY,
+                     "w": $0.bounds.width, "h": $0.bounds.height]
+                }
+            } else {
+                reply["status"] = "error"
+                reply["error"] = "unknown kind \(kind)"
+            }
+        } catch VisionGateError.busy {
+            reply["status"] = "busy"
+        } catch {
+            reply["status"] = "error"
+            reply["error"] = error.localizedDescription
+        }
+        reply["worker_ms"] = (CFAbsoluteTimeGetCurrent() - started) * 1_000
+    }
+    let json = (try? JSONSerialization.data(withJSONObject: reply)) ?? Data("{}".utf8)
+    var frame = Data(OCRWorkerWire.responseMagic)
+    OCRWorkerWire.appendU32(id, to: &frame)
+    OCRWorkerWire.appendU32(UInt32(json.count), to: &frame)
+    frame.append(json)
+    guard OCRWorkerWire.writeAll(output, frame) else { return false }
+    return true
 }
 
 // MARK: - Client side
@@ -412,6 +430,18 @@ final class OCRWorkerClient {
     /// was dead for a minute). The first request after a launch gets this
     /// much time at least.
     static var firstRequestTimeout: TimeInterval = 45
+
+    /// Resident-size ceiling for a planned recycle (addendum 24).
+    /// A warm worker idles near 1.1 GB with Vision's models loaded.
+    static var recycleResidentBytes: Int64 = 2_500_000_000
+
+    private static func residentBytes(of pid: pid_t) -> Int64? {
+        var info = proc_taskinfo()
+        let size = Int32(MemoryLayout<proc_taskinfo>.size)
+        guard proc_pidinfo(pid, PROC_PIDTASKINFO, 0, &info, size) == size
+        else { return nil }
+        return Int64(info.pti_resident_size)
+    }
     private var servedSinceLaunch = 0
     private var recognizedSinceLaunch = false
 
@@ -490,6 +520,17 @@ final class OCRWorkerClient {
         }
         servedSinceLaunch += 1
         if op == .recognize { recognizedSinceLaunch = true }
+        // Addendum 24 backstop: recycle a worker whose resident size
+        // runs away, before it can pressure the whole machine. A
+        // recycle is planned maintenance, not a failure - it does not
+        // spend the replacement budget, and the next request simply
+        // launches a fresh worker.
+        if op == .recognize, let process, process.isRunning,
+           let resident = Self.residentBytes(of: process.processIdentifier),
+           resident > Self.recycleResidentBytes {
+            onRestart?(kind, "rss_recycle \(resident / 1_000_000)MB")
+            killLocked()
+        }
         return reply
     }
 }
