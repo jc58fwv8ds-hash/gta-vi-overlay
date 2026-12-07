@@ -3501,7 +3501,33 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
                     self.logger.record("instruction_skipped_phone",
                                        fields: ["candidates": candidates.count])
                 }
-                self.handleInstructionCandidate(blocks: (self.menuScreenActive || self.systemScreenRecent || self.phoneScreenRecent) ? [] : candidates,
+                // Addendum 25: the latches above engage only seconds
+                // after a UI screen opens. In that window the phone's
+                // own chat text was chipped a second before the first
+                // phone plate (session 78248716), and a banking app's
+                // ad copy was chipped four times before the menu gate
+                // latched (session 8CAF7492). Two guards on the
+                // CURRENT frame: phone cues, and a dense central text
+                // cluster — when a document/UI screen fills the
+                // centre, its text belongs to the reading plates
+                // alone; corner prompts still chip.
+                let phoneNow = PhoneCues.isPhone(blocks)
+                if phoneNow, !self.phoneScreenRecent {
+                    self.logger.record("instruction_skipped_phone",
+                                       fields: ["candidates": candidates.count,
+                                                "current_frame": true])
+                }
+                let centralCount = blocks.filter {
+                    $0.bounds.midX >= 0.25 && $0.bounds.midX <= 0.75 && $0.bounds.width <= 0.5
+                }.count
+                let liveCandidates = centralCount >= 6 ? candidates.filter {
+                    $0.bounds.midX < 0.25 || $0.bounds.midX > 0.75
+                } : candidates
+                if liveCandidates.count < candidates.count {
+                    self.logger.record("instruction_skipped_cluster",
+                                       fields: ["dropped": candidates.count - liveCandidates.count])
+                }
+                self.handleInstructionCandidate(blocks: (self.menuScreenActive || self.systemScreenRecent || self.phoneScreenRecent || phoneNow) ? [] : liveCandidates,
                                                 videoSize: videoSize)
                 self.handleMessageCard(blocks: cardBlocks, videoSize: videoSize)
             }
@@ -4945,9 +4971,44 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         logger.record("reading_plates_cleared", fields: ["reason": reason, "mad": Int(mad)])
     }
 
+    /// Addendum 25: fragmentary machine output (\u300c\u8abf\u6574 DE\u300d on the
+    /// ATM screen, session 78248716) is worse than no plate at all: a
+    /// couple of Japanese characters trailed by a stray uppercase
+    /// Latin fragment is a failed translation, not a label.
+    private static func isGarbageTranslation(_ translation: String) -> Bool {
+        let trimmed = translation.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed.count <= 8 else { return false }
+        var japanese = 0
+        var latinRun = 0
+        var hasLatinRun = false
+        for scalar in trimmed.unicodeScalars {
+            switch scalar.value {
+            case 0x3040...0x30FF, 0x4E00...0x9FFF:
+                japanese += 1; latinRun = 0
+            case 0x41...0x5A:
+                latinRun += 1
+                if latinRun >= 2 { hasLatinRun = true }
+            default:
+                latinRun = 0
+            }
+        }
+        return hasLatinRun && japanese <= 4
+    }
+
     private func presentReading(_ results: [(source: String, translation: String, bounds: CGRect)],
                                 phoneRect: CGRect? = nil, ocrFrame: CGImage? = nil, gameplay: Bool = false,
                                 videoSize: CGSize) {
+        // Addendum 25: never plate a fragmentary translation.
+        let results = results.filter { item in
+            if Self.isGarbageTranslation(item.translation) {
+                logger.record("reading_plate_dropped",
+                              fields: ["reason": "garbage_translation",
+                                       "source": item.source,
+                                       "translation": item.translation])
+                return false
+            }
+            return true
+        }
         // Addendum 9: put the overlay windows on the preview's current
         // frame BEFORE anything is shown in them (see alignOverlay).
         alignOverlay()

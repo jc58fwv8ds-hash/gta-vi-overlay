@@ -386,5 +386,101 @@
  {
   "user": "Mattia: Thanks for looking out for my girl when she was in that\nplace.",
   "assistant": "マッティア：彼女があそこにいた時、面倒を見てくれてありがとな。"
+ },
+ {
+  "user": "That's what you get.",
+  "assistant": "ざまあみろ。"
+ },
+ {
+  "user": "You want me to lie on my resume?",
+  "assistant": "履歴書に嘘を書けって言うのか？"
+ },
+ {
+  "user": "I appreciate the protection, but I ain't doing no more favors.",
+  "assistant": "守ってくれるのはありがたいが、もう義理立てはしない。"
+ },
+ {
+  "user": "That's a lot of money to owe the cartel.",
+  "assistant": "カルテルへの借金としては大金だ。"
+ },
+ {
+  "user": "He's probably halfway to Vice City by now.",
+  "assistant": "今頃はバイスシティへ向かう道の半ばだろう。"
+ },
+ {
+  "user": "We still on for tonight?",
+  "assistant": "今夜の予定はまだあるか？"
+ },
+ {
+  "user": "Jason: They tried to set me up with one when I got discharged,",
+  "assistant": "ジェイソン：除隊した時、口座を作らせようとしたんだ。"
+ },
+ {
+  "user": "Jason: Yeah, my girl needs one, too. She just got out of prison.",
+  "assistant": "ジェイソン：ああ、俺の彼女にも必要なんだ。刑務所から出たばかりだからな。"
+ },
+ {
+  "user": "Lucia: The house, Jay.",
+  "assistant": "ルシア：家のためよ、ジェイ。"
+ },
+ {
+  "user": "Manager: You served, right?\nYou thought about getting a veteran's loan?",
+  "assistant": "店長：軍にいたんだろ？\n退役軍人ローンを組もうと思ったか？"
+ },
+ {
+  "user": "Manager: It's your credit.",
+  "assistant": "店長：お前の信用の問題だ。"
+ },
+ {
+  "user": "Jason: Put something away for little man.",
+  "assistant": "ジェイソン：坊やのために少し貯めておけよ。"
+ },
+ {
+  "user": "Jason: She probably just doesn't want you doing any more\nstickups.",
+  "assistant": "ジェイソン：たぶん、あんたにもう強盗なんかしてほしくないんだろうな。"
+ },
+ {
+  "user": "Lucia: The nerve of that guy. Dogshit credit?",
+  "assistant": "ルシア：あの男、いい度胸ね。信用がクソだって？"
+ },
+ {
+  "user": "Jason: Hit me.",
+  "assistant": "ジェイソン：聞いてみて。"
+ },
+ {
+  "user": "Lucia: Can we see what mortgages you have, as well?",
+  "assistant": "ルシア：住宅ローンにはどんなのがあるかも見せてもらえる？"
+ },
+ {
+  "user": "Lucia: Yeah, he talked at my tits for a while.",
+  "assistant": "ルシア：うん、ずっと私の胸を見ながら話してたよ。"
+ },
+ {
+  "user": "Jason: Then Cal moved in, then you showed up,\nso never really had it to myself.",
+  "assistant": "ジェイソン：それでカルが引っ越してきて、お前が現れたから、\n独り占めできたことはなかったな。"
+ },
+ {
+  "user": "Lucia: That fuckin' Donnie guy, what's his deal?",
+  "assistant": "ルシア：あのクソドニーって奴、一体どういうつもりだ？"
+ },
+ {
+  "user": "Manager: The software can be kinda tricky if you don't know what\nyou're doing.",
+  "assistant": "店長：ソフトって、慣れてないと結構ややこしいからな。"
+ },
+ {
+  "user": "Jason: Should call your aunt, check in.",
+  "assistant": "ジェイソン：叔母さんに電話して、様子を聞いておけ。"
+ },
+ {
+  "user": "Lucia: Alright, babe, gimme some space.",
+  "assistant": "ルシア：よし、ベイビー、少し一人にさせて。"
+ },
+ {
+  "user": "Manager: Just keep at it.\nMaybe try and enter those numbers again.",
+  "assistant": "店長：そのまま続けてくれ。\nもう一度あの番号を入力してみろよ。"
+ },
+ {
+  "user": "Jason: I'll get it.",
+  "assistant": "ジェイソン：俺が出すよ。"
  }
 ]
