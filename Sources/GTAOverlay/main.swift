@@ -935,6 +935,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
     private var timerPopUp: NSPopUpButton?
     private var durationField: NSTextField?
+    private var durationUnitPopUp: NSPopUpButton?
     private var endTimeField: NSTextField?
     private var recordStatus: NSTextField?
     private var recordTimer: Timer?
@@ -1721,8 +1722,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
                     // would be worse). A transport or server failure
                     // (e.g. HTTP 500) keeps retrying while the line is
                     // on screen; a line the model will not render in
-                    // Japanese is shown as the original, marked, so
-                    // the subtitle does not look abandoned.
+                    // Japanese is not shown at all (addendum 34
+                    // supersedes the shown-as-original rule).
                     let isGarbage: Bool
                     if case TranslationError.garbageInput = error { isGarbage = true } else { isGarbage = false }
                     let isContent: Bool
@@ -1736,14 +1737,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
                         self.enqueueTranslationJob(retry, atFront: job.attempt < 2)
                     } else {
                         self.failedLines += job.lineCount
-                        if self.isOnScreen(job), self.overlaysActive {
-                            self.overlay?.show("（英語のまま）" + job.text,
-                                               above: job.top, videoSize: job.videoSize)
-                            self.logger.record("translation_shown_untranslated", id: job.id,
-                                               seconds: job.seconds,
-                                               fields: ["text": job.text,
-                                                        "reason": error.localizedDescription])
-                        }
+                        // Addendum 34 (user decision 2026-12-08
+                        // (Tue)): a line that never became Japanese
+                        // is not shown. The （英語のまま） fallback
+                        // put the failure itself on screen; the
+                        // previous subtitle stays until its own
+                        // expiry instead, and the line is logged
+                        // for the post-play mining pass.
+                        self.logger.record("translation_not_shown", id: job.id,
+                                           seconds: job.seconds,
+                                           fields: ["text": job.text,
+                                                    "reason": error.localizedDescription])
                         fputs("Translation failed for line \(job.id): \(error.localizedDescription)\n", stderr)
                     }
                     self.translating = false
@@ -2322,6 +2326,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         recordButton?.isEnabled = isCapture
         timerPopUp?.isEnabled = isCapture
         durationField?.isEnabled = isCapture
+        durationUnitPopUp?.isEnabled = isCapture
         endTimeField?.isEnabled = isCapture
         if let capture = source as? CaptureSource {
             inputStatusLabel?.stringValue = "キャプチャ中: \(capture.deviceName)"
@@ -5877,8 +5882,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         end.widthAnchor.constraint(equalToConstant: 64).isActive = true
         endTimeField = end
 
+        // Addendum 33: the duration takes a unit (minutes or hours),
+        // so a two-hour recording is "2 時間", not 120 typed into a
+        // minutes-only field (user request 2026-12-08 (Tue)).
+        let unit = NSPopUpButton()
+        unit.addItems(withTitles: ["分", "時間"])
+        durationUnitPopUp = unit
+
         let timerRow = NSStackView(views: [NSTextField(labelWithString: "終了:"), popup,
-                                           NSTextField(labelWithString: "期間(分)"), duration,
+                                           NSTextField(labelWithString: "期間"), duration, unit,
                                            NSTextField(labelWithString: "時刻"), end])
         timerRow.orientation = .horizontal
         timerRow.spacing = 6
@@ -6001,6 +6013,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         return formatter.string(from: next)
     }
 
+    /// The duration field read as seconds: the value times its unit
+    /// (minutes or hours), capped at 24 hours. An empty field is the
+    /// documented 30 minutes; anything that is not a positive finite
+    /// number is nil (the caller refuses to start).
+    static func recordingDurationSeconds(raw: String, hours: Bool) -> TimeInterval? {
+        let trimmed = raw.trimmingCharacters(in: .whitespaces)
+        if trimmed.isEmpty { return 30 * 60 }
+        guard let value = Double(trimmed), value.isFinite, value > 0 else { return nil }
+        return min(value * (hours ? 3600 : 60), 24 * 3600)
+    }
+
     @objc private func toggleRecording() {
         if let capture = source as? CaptureSource, capture.isRecording {
             finishRecording()
@@ -6015,17 +6038,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             // or a non-finite value now refuses to start and says
             // why, instead of recording on a timer nobody asked for.
             // Valid values are capped at 24 hours.
-            let raw = (durationField?.stringValue ?? "")
-                .trimmingCharacters(in: .whitespaces)
-            if raw.isEmpty {
-                plannedEnd = Date().addingTimeInterval(30 * 60)
-            } else if let minutes = Double(raw), minutes.isFinite,
-                      minutes > 0 {
-                plannedEnd = Date().addingTimeInterval(
-                    min(minutes, 24 * 60) * 60)
+            // Addendum 33: the unit popup (minutes or hours) rides
+            // along; the parsing lives in recordingDurationSeconds.
+            if let seconds = Self.recordingDurationSeconds(
+                raw: durationField?.stringValue ?? "",
+                hours: (durationUnitPopUp?.indexOfSelectedItem ?? 0) == 1) {
+                plannedEnd = Date().addingTimeInterval(seconds)
             } else {
                 recordStatus?.stringValue =
-                    "録画時間の入力が正しくありません（半角の数字で分数を入力）"
+                    "録画時間の入力が正しくありません（半角の数字で入力）"
                 NSSound.beep()
                 return
             }

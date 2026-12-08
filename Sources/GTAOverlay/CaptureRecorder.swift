@@ -104,6 +104,11 @@ final class CaptureRecorder {
     private var pendingVideo: [CMSampleBuffer] = []
     private var pendingAudio: [CMSampleBuffer] = []
     private var droppedAudioSamples = 0
+    /// Addendum 33: samples the PTS guard dropped (see drainVideo).
+    private var ptsGuardVideoDrops = 0
+    private var ptsGuardAudioDrops = 0
+    private var ptsGuardLoggedVideo = false
+    private var ptsGuardLoggedAudio = false
     /// Admission control (review item 6): samples are counted
     /// synchronously in appendVideo/appendAudio, BEFORE the block is
     /// queued, so a stalled encoder cannot grow the recorder queue
@@ -425,6 +430,26 @@ final class CaptureRecorder {
         while input.isReadyForMoreMediaData, !pendingVideo.isEmpty {
             let sample = pendingVideo.removeFirst()
             releaseAdmission(video: 1, audio: 0)
+            // Addendum 33: the writer dies for good when a sample's
+            // timestamp does not advance past the previous one
+            // (live 2026-12-08 (Tue): recordings ended at 47 s and
+            // 28 s with AVFoundation -11800 / OSStatus -16341). A
+            // capture device can hand over a regressed timestamp;
+            // dropping the sample costs one frame, appending it
+            // costs the whole recording.
+            let pts = CMSampleBufferGetPresentationTimeStamp(sample)
+            if let last = lastVideoPTS, CMTimeCompare(pts, last) != 1 {
+                droppedVideoFrames += 1
+                ptsGuardVideoDrops += 1
+                if !ptsGuardLoggedVideo {
+                    ptsGuardLoggedVideo = true
+                    onDiagnostic?("recording_pts_guard",
+                                  ["track": "video",
+                                   "pts": CMTimeGetSeconds(pts),
+                                   "last": CMTimeGetSeconds(last)])
+                }
+                continue
+            }
             if input.append(sample) {
                 videoFrames += 1
                 lastVideoPTS = CMSampleBufferGetPresentationTimeStamp(sample)
@@ -442,6 +467,20 @@ final class CaptureRecorder {
             releaseAdmission(video: 0, audio: 1)
             let pts = CMSampleBufferGetPresentationTimeStamp(sample)
             guard CMTimeCompare(pts, start) != -1 else { continue }
+            // Addendum 33: same guard as video -- an audio sample
+            // older than the last appended one fails the writer.
+            if let last = lastAudioPTS, CMTimeCompare(pts, last) == -1 {
+                droppedAudioSamples += CMSampleBufferGetNumSamples(sample)
+                ptsGuardAudioDrops += 1
+                if !ptsGuardLoggedAudio {
+                    ptsGuardLoggedAudio = true
+                    onDiagnostic?("recording_pts_guard",
+                                  ["track": "audio",
+                                   "pts": CMTimeGetSeconds(pts),
+                                   "last": CMTimeGetSeconds(last)])
+                }
+                continue
+            }
             if input.append(sample) {
                 if audioSampleRate == nil,
                    let format = CMSampleBufferGetFormatDescription(sample),
@@ -654,6 +693,10 @@ final class CaptureRecorder {
         audioInput = nil
         sessionStart = nil
         lastVideoPTS = nil
+        ptsGuardVideoDrops = 0
+        ptsGuardAudioDrops = 0
+        ptsGuardLoggedVideo = false
+        ptsGuardLoggedAudio = false
         outputURL = nil
     }
 
@@ -661,6 +704,8 @@ final class CaptureRecorder {
         guard !failureReported else { return }
         failureReported = true
         var fields: [String: Any] = ["reason": writer.error?.localizedDescription ?? "Writer failed."]
+        fields["pts_guard_video_drops"] = ptsGuardVideoDrops
+        fields["pts_guard_audio_drops"] = ptsGuardAudioDrops
         fields.merge(errorFields(writer.error)) { current, _ in current }
         onDiagnostic?("recording_error", fields)
     }

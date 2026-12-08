@@ -54,6 +54,17 @@ final class ReadingCleanupTests: XCTestCase {
         XCTAssertFalse(PlamoTranslator.containsForeignScript("ブッシュワッカー（カクテル）"))
     }
 
+    func testAddendum33Duration() {
+        XCTAssertEqual(AppDelegate.recordingDurationSeconds(raw: "30", hours: false), 1800)
+        XCTAssertEqual(AppDelegate.recordingDurationSeconds(raw: "2", hours: true), 7200)
+        XCTAssertEqual(AppDelegate.recordingDurationSeconds(raw: "", hours: true), 1800)
+        XCTAssertEqual(AppDelegate.recordingDurationSeconds(raw: " 90 ", hours: false), 5400)
+        XCTAssertEqual(AppDelegate.recordingDurationSeconds(raw: "100", hours: true), 86400)
+        XCTAssertNil(AppDelegate.recordingDurationSeconds(raw: "abc", hours: false))
+        XCTAssertNil(AppDelegate.recordingDurationSeconds(raw: "0", hours: false))
+        XCTAssertNil(AppDelegate.recordingDurationSeconds(raw: "-5", hours: true))
+    }
+
     func testAddendum32ContextPrompt() {
         XCTAssertEqual(AppDelegate.contextPromptAction("Talk to Brian"), "Talk to Brian")
         XCTAssertEqual(AppDelegate.contextPromptAction("Open the door"), "Open the door")
@@ -385,7 +396,7 @@ final class ReadingCleanupTests: XCTestCase {
         let data = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
             .deletingLastPathComponent().appendingPathComponent("data")
         let pairs = PlamoTranslator.loadFewShot(from: data.appendingPathComponent("fewshot.json"))
-        XCTAssertEqual(pairs.count, 324)   // 58 pairs at 1025, +2 at 2352 P1-9, +18 at addendum 7, +1 at addendum 8, +1 at addendum 11, +3 at addendum 20, +5 live fixes 2026-12-03 (Thu), +1 at addendum 23 follow-up, +1 Mattia live fix 2026-12-03 (Thu), +19 review fixes 2026-12-08 (Tue)
+        XCTAssertEqual(pairs.count, 328)   // 58 pairs at 1025, +2 at 2352 P1-9, +18 at addendum 7, +1 at addendum 8, +1 at addendum 11, +3 at addendum 20, +5 live fixes 2026-12-03 (Thu), +1 at addendum 23 follow-up, +1 Mattia live fix 2026-12-03 (Thu), +19 review fixes 2026-12-08 (Tue), +2 at addendum 34
         // Addendum 27 tripwire: the subtitle prompt is every pair,
         // templated -- 286 messages measured 4,677 tokens (~16/message).
         // The Plamo server context is 16,384 (PlamoTranslator.start);
@@ -398,7 +409,7 @@ final class ReadingCleanupTests: XCTestCase {
         XCTAssertTrue(pairs.contains { $0["content"] == "ジェイソン：文句なしだろ。" })
         XCTAssertTrue(pairs.contains { $0["content"] == "ブライアン：やあ……今日の主役は君だな。ルシアだろ？" })
         XCTAssertTrue(pairs.contains { $0["content"] == "ルシア：もうやめて……銀行で待ち合わせして、いい？ハイウェイ沿いにフリーサがあるわ。" })
-        XCTAssertEqual(pairs.last?["content"], "ファイナル・チャプター：行くぞ。")
+        XCTAssertEqual(pairs.last?["content"], "ジェイソン：おはよう。")
         // The synced copy the app reads is the same file.
         XCTAssertEqual(PlamoTranslator.fewShotExamples, pairs)
 

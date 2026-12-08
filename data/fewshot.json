@@ -674,5 +674,13 @@
   {
     "user": "Final Chapter: Let's roll.",
     "assistant": "ファイナル・チャプター：行くぞ。"
+  },
+  {
+    "user": "Jason: What's good?",
+    "assistant": "ジェイソン：よう、調子はどうだ？"
+  },
+  {
+    "user": "Jason: Morning.",
+    "assistant": "ジェイソン：おはよう。"
   }
 ]
