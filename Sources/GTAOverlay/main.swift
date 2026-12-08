@@ -3393,6 +3393,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
                         || block.text.components(separatedBy: "\n").contains {
                             Self.buttonPromptAction($0, standalone: false) != nil
                         }
+                        || Self.contextPromptAction(block.text) != nil
                         || (nameCardsAllowed && Self.looksLikeNameCard(block.text)))
                     && !Self.promptMatches(block.text, subtitleText)
                     && !Self.matchesSubtitleLines(block.text, subtitleLines)
@@ -4230,6 +4231,37 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         guard known || symbol else { return nil }
         guard glyph || (standalone && tokens.count <= 3) else { return nil }
         return action
+    }
+
+    /// Addendum 32: a sentence-case contextual prompt ("Talk to
+    /// Brian", live 2026-12-07 (Mon), recording 214806 at 254 s). It
+    /// fell through every existing test: too few words for
+    /// looksLikeInstruction, not ALL-CAPS for buttonPromptAction, and
+    /// no button glyph beside it -- yet its position passed the
+    /// bottom band, so only the shape tests stood in the way. The
+    /// shape asked for here: one line of two to five words in
+    /// sentence case, opening with a known prompt verb, with no
+    /// colon (a name card or dialogue line has one) and no trailing
+    /// period (a subtitle sentence has one). Subtitle lines are
+    /// still excluded by the caller's subtitle matching.
+    static func contextPromptAction(_ text: String) -> String? {
+        let line = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !line.contains("\n"), !line.contains(":"), !line.hasSuffix(".") else { return nil }
+        let words = line.split(separator: " ").map(String.init)
+        guard (2...5).contains(words.count), let first = words.first else { return nil }
+        guard promptVerbs.contains(first.lowercased()) else { return nil }
+        guard let firstLetter = first.first(where: { $0.isLetter }),
+              firstLetter.isUppercase else { return nil }
+        // Not Title Case throughout: a place name ("South Vice-Dale
+        // County") capitalizes every word, a prompt keeps its
+        // function words lowercase ("to", "the", "on"...).
+        guard words.dropFirst().contains(where: { word in
+            guard let c = word.first(where: { $0.isLetter }) else { return false }
+            return c.isLowercase
+        }) else { return nil }
+        let letters = line.filter(\.isLetter)
+        guard !letters.isEmpty, letters != letters.uppercased() else { return nil }
+        return line
     }
 
     /// Addendum 9: the text of a dialogue-choice line without its

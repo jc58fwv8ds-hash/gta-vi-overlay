@@ -54,6 +54,18 @@ final class ReadingCleanupTests: XCTestCase {
         XCTAssertFalse(PlamoTranslator.containsForeignScript("ブッシュワッカー（カクテル）"))
     }
 
+    func testAddendum32ContextPrompt() {
+        XCTAssertEqual(AppDelegate.contextPromptAction("Talk to Brian"), "Talk to Brian")
+        XCTAssertEqual(AppDelegate.contextPromptAction("Open the door"), "Open the door")
+        XCTAssertNil(AppDelegate.contextPromptAction("Talk to Brian."))
+        XCTAssertNil(AppDelegate.contextPromptAction("Jason: Talk to Brian"))
+        XCTAssertNil(AppDelegate.contextPromptAction("TALK TO BRIAN"))
+        XCTAssertNil(AppDelegate.contextPromptAction("South Vice-Dale County"))
+        XCTAssertNil(AppDelegate.contextPromptAction("Talk"))
+        XCTAssertNil(AppDelegate.contextPromptAction("Go to the store and buy some milk"))
+        XCTAssertNil(AppDelegate.contextPromptAction("Enter Vehicle"))
+    }
+
     func testAddendum31TokenLimit() {
         XCTAssertGreaterThanOrEqual(AppDelegate.readingTokenLimit(for: String(repeating: "a", count: 194)), 300)
         XCTAssertLessThanOrEqual(AppDelegate.readingTokenLimit(for: String(repeating: "a", count: 5000)), 1024)
@@ -277,7 +289,7 @@ final class ReadingCleanupTests: XCTestCase {
 
     /// Note 0233.
     func testNote0233Terms() {
-        let cases = ["HOTTEST GYM": "最高にホットなジム", "BODY COPY": "本文", "SELFIE (R3": "セルフィー",
+        let cases = ["HOTTEST GYM": "最高にホットなジム", "BODY COPY": "ボディ・コピー", "SELFIE (R3": "セルフィー",
                      "SKINDECENT": "スキンデセント", "L DYNAMIX FITNESS": "ダイナミクス・フィットネス",
                      "LaRouche on Giving Geriatrics a Glow-Up": "ラルーシュ、お年寄りを輝かせる"]
         for (source, expected) in cases {
