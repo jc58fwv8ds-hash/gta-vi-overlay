@@ -431,16 +431,26 @@ final class OCRWorkerClient {
     /// much time at least.
     static var firstRequestTimeout: TimeInterval = 45
 
-    /// Resident-size ceiling for a planned recycle (addendum 24).
-    /// A warm worker idles near 1.1 GB with Vision's models loaded.
-    static var recycleResidentBytes: Int64 = 2_500_000_000
+    /// Physical-footprint ceiling for a planned recycle (addendum
+    /// 24, metric corrected by addendum 36). The original check read
+    /// the worker's resident size, which counts Vision's purgeable
+    /// IOSurface caches as resident: a live worker showed 2.5 GB
+    /// resident at a true footprint of ~80 MB (vmmap, 2026-12-08
+    /// (Tue)), so the backstop fired every few minutes of play and
+    /// the restarts themselves stalled recognition. The footprint
+    /// (ri_phys_footprint, the same measure the bench reports) only
+    /// grows on a genuine runaway, which is what this backstop is
+    /// for; 1.5 GB sits far above a healthy worker's ~100 MB.
+    static var recycleFootprintBytes: Int64 = 1_500_000_000
 
-    private static func residentBytes(of pid: pid_t) -> Int64? {
-        var info = proc_taskinfo()
-        let size = Int32(MemoryLayout<proc_taskinfo>.size)
-        guard proc_pidinfo(pid, PROC_PIDTASKINFO, 0, &info, size) == size
-        else { return nil }
-        return Int64(info.pti_resident_size)
+    private static func footprintBytes(of pid: pid_t) -> Int64? {
+        var info = rusage_info_v2()
+        let ok = withUnsafeMutablePointer(to: &info) {
+            $0.withMemoryRebound(to: rusage_info_t?.self, capacity: 1) {
+                proc_pid_rusage(pid, RUSAGE_INFO_V2, $0)
+            }
+        }
+        return ok == 0 ? Int64(info.ri_phys_footprint) : nil
     }
     private var servedSinceLaunch = 0
     private var recognizedSinceLaunch = false
@@ -520,15 +530,15 @@ final class OCRWorkerClient {
         }
         servedSinceLaunch += 1
         if op == .recognize { recognizedSinceLaunch = true }
-        // Addendum 24 backstop: recycle a worker whose resident size
-        // runs away, before it can pressure the whole machine. A
-        // recycle is planned maintenance, not a failure - it does not
-        // spend the replacement budget, and the next request simply
-        // launches a fresh worker.
+        // Addendum 24 backstop: recycle a worker whose physical
+        // footprint runs away, before it can pressure the whole
+        // machine. A recycle is planned maintenance, not a failure -
+        // it does not spend the replacement budget, and the next
+        // request simply launches a fresh worker.
         if op == .recognize, let process, process.isRunning,
-           let resident = Self.residentBytes(of: process.processIdentifier),
-           resident > Self.recycleResidentBytes {
-            onRestart?(kind, "rss_recycle \(resident / 1_000_000)MB")
+           let footprint = Self.footprintBytes(of: process.processIdentifier),
+           footprint > Self.recycleFootprintBytes {
+            onRestart?(kind, "rss_recycle \(footprint / 1_000_000)MB")
             killLocked()
         }
         return reply
