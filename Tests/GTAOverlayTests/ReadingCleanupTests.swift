@@ -360,7 +360,7 @@ final class ReadingCleanupTests: XCTestCase {
         let data = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
             .deletingLastPathComponent().appendingPathComponent("data")
         let pairs = PlamoTranslator.loadFewShot(from: data.appendingPathComponent("fewshot.json"))
-        XCTAssertEqual(pairs.count, 286)   // 58 pairs at 1025, +2 at 2352 P1-9, +18 at addendum 7, +1 at addendum 8, +1 at addendum 11, +3 at addendum 20, +5 live fixes 2026-12-03 (Thu), +1 at addendum 23 follow-up, +1 Mattia live fix 2026-12-03 (Thu)
+        XCTAssertEqual(pairs.count, 324)   // 58 pairs at 1025, +2 at 2352 P1-9, +18 at addendum 7, +1 at addendum 8, +1 at addendum 11, +3 at addendum 20, +5 live fixes 2026-12-03 (Thu), +1 at addendum 23 follow-up, +1 Mattia live fix 2026-12-03 (Thu), +19 review fixes 2026-12-08 (Tue)
         // Addendum 27 tripwire: the subtitle prompt is every pair,
         // templated -- 286 messages measured 4,677 tokens (~16/message).
         // The Plamo server context is 16,384 (PlamoTranslator.start);
@@ -373,7 +373,7 @@ final class ReadingCleanupTests: XCTestCase {
         XCTAssertTrue(pairs.contains { $0["content"] == "ジェイソン：文句なしだろ。" })
         XCTAssertTrue(pairs.contains { $0["content"] == "ブライアン：やあ……今日の主役は君だな。ルシアだろ？" })
         XCTAssertTrue(pairs.contains { $0["content"] == "ルシア：もうやめて……銀行で待ち合わせして、いい？ハイウェイ沿いにフリーサがあるわ。" })
-        XCTAssertEqual(pairs.last?["content"], "仮釈放執行官：天気で痛むんだよ、分かるだろ？")
+        XCTAssertEqual(pairs.last?["content"], "ファイナル・チャプター：行くぞ。")
         // The synced copy the app reads is the same file.
         XCTAssertEqual(PlamoTranslator.fewShotExamples, pairs)
 

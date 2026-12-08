@@ -1,602 +1,678 @@
 [
- {
-  "user": "Manager: Please, no... don't do this to me!",
-  "assistant": "店長：お願いだ、やめてくれ…！"
- },
- {
-  "user": "M7: You wanna mess with me, homie? Say it to my face.",
-  "assistant": "M7：俺に楯突く気か、相棒？ 面と向かって言ってみろ。"
- },
- {
-  "user": "Kenton: Grab a Fat One!",
-  "assistant": "ケントン：ファット・ワンを掴め！"
- },
- {
-  "user": "WARDROBE",
-  "assistant": "ワードローブ"
- },
- {
-  "user": "Watches",
-  "assistant": "時計"
- },
- {
-  "user": "Exit",
-  "assistant": "閉じる"
- },
- {
-  "user": "SET DESTINATION",
-  "assistant": "目的地を設定"
- },
- {
-  "user": "QUICK PICKS MINI MART",
-  "assistant": "クイックピックス・ミニマート"
- },
- {
-  "user": "Neighborhood bodega selling snacks, drinks, and smokes.",
-  "assistant": "スナック、飲み物、タバコを売る近所のボデガ。"
- },
- {
-  "user": "Voice: I flushed that toilet by accident!",
-  "assistant": "声：うっかりあのトイレを流しちゃった！"
- },
- {
-  "user": "Criminal: Don't let 'em steal nothing!",
-  "assistant": "犯罪者：何も盗ませるな！"
- },
- {
-  "user": "You show them what's up!",
-  "assistant": "あいつらに思い知らせてやれ！"
- },
- {
-  "user": "Tourist: The cops are a speed dial away!",
-  "assistant": "観光客：警官はワンコールで来るんだから！"
- },
- {
-  "user": "Cop: Beat it.",
-  "assistant": "警官：失せろ。"
- },
- {
-  "user": "Cop: Hey! Wanna stop with the horn?",
-  "assistant": "警官：おい！クラクション鳴らすのやめろ！"
- },
- {
-  "user": "That money clean.",
-  "assistant": "その金はクリーンだ。"
- },
- {
-  "user": "Cluck... cluck-cluck...",
-  "assistant": "コケコッコー…コケコッコー…"
- },
- {
-  "user": "He's gotta cluck.",
-  "assistant": "あいつはコケコッコーと鳴かなきゃな。"
- },
- {
-  "user": "He always had my back for sure.",
-  "assistant": "あいつはいつも俺の味方だった。"
- },
- {
-  "user": "Kenton: that's not a cat you should cross.",
-  "assistant": "ケントン：あいつは敵に回しちゃいけない奴だ。"
- },
- {
-  "user": "We pushed it real heavy back then.",
-  "assistant": "あの頃はかなりブツを捌いてた。"
- },
- {
-  "user": "Jason: Heard, man.",
-  "assistant": "ジェイソン：了解だ。"
- },
- {
-  "user": "Jason: Alright, have a good one.",
-  "assistant": "ジェイソン：じゃあ、元気で。"
- },
- {
-  "user": "Hot one today.",
-  "assistant": "今日は暑いな。"
- },
- {
-  "user": "This the kind of stuff you get off on, huh?",
-  "assistant": "こういうので興奮するんだな。"
- },
- {
-  "user": "Jason: Less she knows the better, huh?",
-  "assistant": "ジェイソン：彼女が知らなければ知らないほどいいだろ？"
- },
- {
-  "user": "Whatever they gave me.",
-  "assistant": "何をもらったにせよ、"
- },
- {
-  "user": "On it.",
-  "assistant": "わかった、やるよ。"
- },
- {
-  "user": "Come on, man, help me up.",
-  "assistant": "なあ、引き上げてくれ。"
- },
- {
-  "user": "get me up",
-  "assistant": "引き上げてくれ。"
- },
- {
-  "user": "Seriously though, fuck those Kingfishers!",
-  "assistant": "まったく、あのキングフィッシャーズどもはクソくらえだ！"
- },
- {
-  "user": "And fuck the king fishers. We'll be fine.",
-  "assistant": "それと、キングフィッシャーズはクソくらえ。俺たちは大丈夫だ。"
- },
- {
-  "user": "Whatever you say, Donnie.",
-  "assistant": "はいはい、あんたの言う通りだよ、ドニー。"
- },
- {
-  "user": "I swear on my granny grave.",
-  "assistant": "ばあちゃんの墓に誓って。",
-  "note": "B1-B16 of docs/dictionary-candidates-2026-11-28-2120.md, approved by the user 2026-11-28 (Sat) 21:41 (B8 changed to ストッピングパワー by the user)."
- },
- {
-  "user": "You don't want these hands.",
-  "assistant": "この拳を食らいたくねえだろ。"
- },
- {
-  "user": "Defo.",
-  "assistant": "もちろんだ。"
- },
- {
-  "user": "That was an executive decision.",
-  "assistant": "独断で決めたことだ。"
- },
- {
-  "user": "Round one! Round one!",
-  "assistant": "1回戦！1回戦！"
- },
- {
-  "user": "I went through the trainin'.",
-  "assistant": "訓練は受けたさ。"
- },
- {
-  "user": "They ran that in the sandbox. All these babies shoot true.",
-  "assistant": "戦地で使われてた代物だ。どれもまっすぐ飛ぶぜ。"
- },
- {
-  "user": "It's got real stoppin' power.",
-  "assistant": "本物のストッピングパワーがある。"
- },
- {
-  "user": "You need somethin' that runs clean.",
-  "assistant": "足がつかないやつが要るだろ。"
- },
- {
-  "user": "That shit you pulled with Donnie.",
-  "assistant": "ドニー相手にやらかしたあの件か。"
- },
- {
-  "user": "You wanna lay your head here?",
-  "assistant": "ここに泊まりたいのか？"
- },
- {
-  "user": "I'm not gonna jump you.",
-  "assistant": "襲ったりしないって。"
- },
- {
-  "user": "That house is a goddamn revolving door.",
-  "assistant": "あの家は人の出入りがひっきりなしなんだよ。"
- },
- {
-  "user": "I've been doing all my dishes in the bathroom.",
-  "assistant": "皿洗いはずっと洗面所でやってる。"
- },
- {
-  "user": "Hot shit!",
-  "assistant": "すげえ！"
- },
- {
-  "user": "Secret Stash!",
-  "assistant": "秘密の隠し場所！"
- },
- {
-  "user": "401K, medical, the works!",
-  "assistant": "401K、医療保険、全部込みだ！",
-  "note": "Supervisor note 2317 / user 2330: \"401K\" (retirement plan) was rendered as an amount, 「40万1千ドル」."
- },
- {
-  "user": "Seafront dive bar in Key Lento.",
-  "assistant": "キー・レントにある海辺の場末のバー。",
-  "note": "Supervisor note 2354: \"dive bar\" came back as 「回転ドアバー」."
- },
- {
-  "user": "Send Cal next time.",
-  "assistant": "次はカルを寄こしてくれ。",
-  "note": "Note 0108: the name Cal was read as part of a verb (「次はセンド・カルを。」)."
- },
- {
-  "user": "Shirley: Did you get my rum?",
-  "assistant": "シャーリー：私のラム、買ってきてくれた？",
-  "note": "Note 0116 (the Shirley conversation): errands, not deliveries; \"they will be\" answers the line before."
- },
- {
-  "user": "Shirley: Oh, did you leave it in your car?",
-  "assistant": "シャーリー：あら、車に置いてきたの？"
- },
- {
-  "user": "Shirley: You really are a sweetheart, getting me this bottle.",
-  "assistant": "シャーリー：このボトルを買ってきてくれるなんて、本当に優しいのね。"
- },
- {
-  "user": "Jason: Hope your Mai Tais are good.\nShirley: Oh, they will be for sure!",
-  "assistant": "ジェイソン：マイタイがうまいといいな。\nシャーリー：ええ、絶対おいしいわよ！"
- },
- {
-  "user": "Left your pay for those packages in your mailbox.",
-  "assistant": "荷物代は郵便受けに置いといたぞ。",
-  "note": "Note 0213 (phone): a text with the subject dropped is the sender's own action (\"(I) left your pay…\"), not an order."
- },
- {
-  "user": "Go get 'em!",
-  "assistant": "やっちまえ！",
-  "note": "Note 0215: encouragement, not an errand (「買ってきてくれ。」)."
- },
- {
-  "user": "Brian will pay for any narcotics, jewelry and marked bills dropped off at his lockup.",
-  "assistant": "ブライアンの保管庫に持ち込んだ麻薬、宝石、印のついた札には、ブライアンが金を払ってくれる。",
-  "note": "Note 2352 P1-9: lockup は密売品の保管場所（「拘置所」は誤り）。"
- },
- {
-  "user": "Hey Jason! Was good?",
-  "assistant": "よう、ジェイソン！調子はどうだ？",
-  "note": "Note 2352 P1-9: Was good = wassup（「うまいぞ」は誤り）。"
- },
- {
-  "user": "Yeah. With your bun in her oven, dude!",
-  "assistant": "ああ。お前の子を彼女に孕ませてな、相棒！",
-  "note": "Addendum 7（録画3本の誤訳。実際の字幕行そのまま）: bun in the oven＝妊娠"
- },
- {
-  "user": "hunger eludes me.",
-  "assistant": "食欲がないんだ。",
-  "note": "Addendum 7（録画3本の誤訳。実際の字幕行そのまま）: 意味の反転を防ぐ"
- },
- {
-  "user": "Just.. don't piss the bed again.",
-  "assistant": "とにかく……また寝小便すんなよ。",
-  "note": "Addendum 7（録画3本の誤訳。実際の字幕行そのまま）: piss the bed＝寝小便"
- },
- {
-  "user": "Whoa, can you go express yourself somewhere else?",
-  "assistant": "おい、自己表現はよそでやってくれないか？",
-  "note": "Addendum 7（録画3本の誤訳。実際の字幕行そのまま）: express の取り違え防止"
- },
- {
-  "user": "Gold necklace, spells out Tomás. For my girl,\nit's our little boy's name...",
-  "assistant": "金のネックレスで、トマスって綴りだ。彼女に贈る、\n俺たちの坊やの名前なんだ……",
-  "note": "Addendum 7（録画3本の誤訳。実際の字幕行そのまま）: spell out＝綴り"
- },
- {
-  "user": "So. what you think? You wanna lock that in today?",
-  "assistant": "で、どうする？今日中に決めちゃう？",
-  "note": "Addendum 7（録画3本の誤訳。実際の字幕行そのまま）: lock in＝確定"
- },
- {
-  "user": "Great, thanks! Well get that ready for you,\nshould just be a couple a days.",
-  "assistant": "よし、ありがとう！用意しておくよ、\n数日で済むはずだ。",
-  "note": "Addendum 7（録画3本の誤訳。実際の字幕行そのまま）: a couple a days＝数日"
- },
- {
-  "user": "You know, with Lucia and ghosting, it's...",
-  "assistant": "ほら、ルシアが連絡を絶ってるのは……",
-  "note": "Addendum 7（録画3本の誤訳。実際の字幕行そのまま）: ghosting＝連絡を絶つ"
- },
- {
-  "user": "Get 'em Out!, Poverty Flippers, you know.",
-  "assistant": "『ゲット・エム・アウト！』とか『ポバティ・フリッパーズ』とかさ。",
-  "note": "Addendum 7（録画3本の誤訳。実際の字幕行そのまま）: 番組名はカタカナ"
- },
- {
-  "user": "Let's line this puppy up.",
-  "assistant": "こいつを並べようぜ。",
-  "note": "Addendum 7（録画3本の誤訳。実際の字幕行そのまま）: this puppy＝対象物"
- },
- {
-  "user": "We gotta reach the rise.",
-  "assistant": "ハイライズに着かなきゃ。",
-  "note": "Addendum 7（録画3本の誤訳。実際の字幕行そのまま）: the rise＝High-Rise"
- },
- {
-  "user": "before the city gets a nuclear makeover.",
-  "assistant": "街が大改造される前にね。",
-  "note": "Addendum 7（録画3本の誤訳。実際の字幕行そのまま）: nuclear makeover＝大改造"
- },
- {
-  "user": "They're lettin' me out.",
-  "assistant": "出所できるの。",
-  "note": "Addendum 7（録画3本の誤訳。実際の字幕行そのまま）: 刑務所の文脈"
- },
- {
-  "user": "They're putting me in a holding pattern and starting all the\npaperwork.",
-  "assistant": "待機扱いにして、書類の手続きを全部\n始めてくれてるの。",
-  "note": "Addendum 7（録画3本の誤訳。実際の字幕行そのまま）: 英単語を残さない"
- },
- {
-  "user": "You enjoy acting like a giant ass?",
-  "assistant": "バカみたいな真似して楽しいか？",
-  "note": "Addendum 7（録画3本の誤訳。実際の字幕行そのまま）: ass＝馬鹿者"
- },
- {
-  "user": "So.. Uh... Is that it? Is this getting physical?",
-  "assistant": "で……えっと……そういうこと？殴り合いになるのか？",
-  "note": "Addendum 7（録画3本の誤訳。実際の字幕行そのまま）: getting physical＝手が出る"
- },
- {
-  "user": "We're ready when you are.",
-  "assistant": "こっちはいつでもいいですよ。",
-  "note": "Addendum 7（録画3本の誤訳。実際の字幕行そのまま）: 定型句"
- },
- {
-  "user": "Yeah. Chicks are all about it, man.",
-  "assistant": "ああ。女の子はみんな夢中なんだよ。",
-  "note": "Addendum 7（録画3本の誤訳。実際の字幕行そのまま）: be all about＝夢中"
- },
- {
-  "user": "Dropped off scuba to yuh boat man. Happy hunting!",
-  "assistant": "スキューバ一式、船に置いてきたぜ。いい狩りをな！",
-  "note": "Addendum 8（今朝の実地）: drop off＝届ける・置いてくる（「降ろす」は誤り）"
- },
- {
-  "user": "Jason: Can't be mad at that.",
-  "assistant": "ジェイソン：文句なしだろ。"
- },
- {
-  "user": "Joey: Y'ello, Joey's.",
-  "assistant": "ジョーイ：よぉ、ジョーイだ。"
- },
- {
-  "user": "Joey: Y'ello. Joey here.",
-  "assistant": "ジョーイ：よぉ、ジョーイだ。"
- },
- {
-  "user": "Joey: Y'ello. This is Joey.",
-  "assistant": "ジョーイ：よぉ、ジョーイだ。"
- },
- {
-  "user": "Lori: I can see why he got hung up on you, even with all the drama...",
-  "assistant": "ローリ：あれだけ揉めても、あいつがあんたに夢中になるのも分かるわ。"
- },
- {
-  "user": "Lucia: You enjoy yourself. I'm gonna take this outside.",
-  "assistant": "ルシア：楽しんできて。私は外で出るから。"
- },
- {
-  "user": "Cal: Oh, you know, just checkin' out the field.",
-  "assistant": "カル：ああ、ほら、相手を物色してるだけだ。"
- },
- {
-  "user": "Cal: I'll tell you what, rich divorcées,",
-  "assistant": "カル：まあ、金持ちのバツイチ女ってやつさ。"
- },
- {
-  "user": "Brian: Hello... You must be the lady of the hour. Lucia, right?",
-  "assistant": "ブライアン：やあ……今日の主役は君だな。ルシアだろ？"
- },
- {
-  "user": "Lucia: Oh my God, stop.. meet me at the bank, okay? There's a Fleeca off the Highway.",
-  "assistant": "ルシア：もうやめて……銀行で待ち合わせして、いい？ハイウェイ沿いにフリーサがあるわ。"
- },
- {
-  "user": "Mattia: Thanks for looking out for my girl when she was in that\nplace.",
-  "assistant": "マッティア：彼女があそこにいた時、面倒を見てくれてありがとな。"
- },
- {
-  "user": "That's what you get.",
-  "assistant": "ざまあみろ。"
- },
- {
-  "user": "You want me to lie on my resume?",
-  "assistant": "履歴書に嘘を書けって言うのか？"
- },
- {
-  "user": "I appreciate the protection, but I ain't doing no more favors.",
-  "assistant": "守ってくれるのはありがたいが、もう義理立てはしない。"
- },
- {
-  "user": "That's a lot of money to owe the cartel.",
-  "assistant": "カルテルへの借金としては大金だ。"
- },
- {
-  "user": "He's probably halfway to Vice City by now.",
-  "assistant": "今頃はバイスシティへ向かう道の半ばだろう。"
- },
- {
-  "user": "We still on for tonight?",
-  "assistant": "今夜の予定はまだあるか？"
- },
- {
-  "user": "Jason: They tried to set me up with one when I got discharged,",
-  "assistant": "ジェイソン：除隊した時、口座を作らせようとしたんだ。"
- },
- {
-  "user": "Jason: Yeah, my girl needs one, too. She just got out of prison.",
-  "assistant": "ジェイソン：ああ、俺の彼女にも必要なんだ。刑務所から出たばかりだからな。"
- },
- {
-  "user": "Lucia: The house, Jay.",
-  "assistant": "ルシア：家のためよ、ジェイ。"
- },
- {
-  "user": "Manager: You served, right?\nYou thought about getting a veteran's loan?",
-  "assistant": "店長：軍にいたんだろ？\n退役軍人ローンを組もうと思ったか？"
- },
- {
-  "user": "Manager: It's your credit.",
-  "assistant": "店長：お前の信用の問題だ。"
- },
- {
-  "user": "Jason: Put something away for little man.",
-  "assistant": "ジェイソン：坊やのために少し貯めておけよ。"
- },
- {
-  "user": "Jason: She probably just doesn't want you doing any more\nstickups.",
-  "assistant": "ジェイソン：たぶん、あんたにもう強盗なんかしてほしくないんだろうな。"
- },
- {
-  "user": "Lucia: The nerve of that guy. Dogshit credit?",
-  "assistant": "ルシア：あの男、いい度胸ね。信用がクソだって？"
- },
- {
-  "user": "Jason: Hit me.",
-  "assistant": "ジェイソン：聞いてみて。"
- },
- {
-  "user": "Lucia: Can we see what mortgages you have, as well?",
-  "assistant": "ルシア：住宅ローンにはどんなのがあるかも見せてもらえる？"
- },
- {
-  "user": "Lucia: Yeah, he talked at my tits for a while.",
-  "assistant": "ルシア：うん、ずっと私の胸を見ながら話してたよ。"
- },
- {
-  "user": "Jason: Then Cal moved in, then you showed up,\nso never really had it to myself.",
-  "assistant": "ジェイソン：それでカルが引っ越してきて、お前が現れたから、\n独り占めできたことはなかったな。"
- },
- {
-  "user": "Lucia: That fuckin' Donnie guy, what's his deal?",
-  "assistant": "ルシア：あのクソドニーって奴、一体どういうつもりだ？"
- },
- {
-  "user": "Manager: The software can be kinda tricky if you don't know what\nyou're doing.",
-  "assistant": "店長：ソフトって、慣れてないと結構ややこしいからな。"
- },
- {
-  "user": "Jason: Should call your aunt, check in.",
-  "assistant": "ジェイソン：叔母さんに電話して、様子を聞いておけ。"
- },
- {
-  "user": "Lucia: Alright, babe, gimme some space.",
-  "assistant": "ルシア：よし、ベイビー、少し一人にさせて。"
- },
- {
-  "user": "Manager: Just keep at it.\nMaybe try and enter those numbers again.",
-  "assistant": "店長：そのまま続けてくれ。\nもう一度あの番号を入力してみろよ。"
- },
- {
-  "user": "Jason: I'll get it.",
-  "assistant": "ジェイソン：俺が出すよ。"
- },
- {
-  "user": "ACCEPT BRIBE",
-  "assistant": "賄賂を受け取る"
- },
- {
-  "user": "DECLINE BRIBE",
-  "assistant": "賄賂を断る"
- },
- {
-  "user": "Cal: Well. I think I earned myself a beer!",
-  "assistant": "カル：まあ。ビール一杯分は働いたな！"
- },
- {
-  "user": "Brian: Alright, we have a window-",
-  "assistant": "ブライアン：よし、チャンスが――"
- },
- {
-  "user": "Jason: You're not going anywhere with that homing beacon strapped to your ankle.",
-  "assistant": "ジェイソン：足首にあの発信機を付けたままじゃ、どこにも行けない。"
- },
- {
-  "user": "Cal: Hey, didn't you tell me that she bailed on your ass",
-  "assistant": "カル：おい、あいつがお前を見捨てたって言っただろ？"
- },
- {
-  "user": "Cal: Are you gonna clean this thing or are you in your diva phase?",
-  "assistant": "カル：これを掃除するのか、それとも気分屋モードか？"
- },
- {
-  "user": "Cal: Clean her up.",
-  "assistant": "カル：船をきれいにしろ。"
- },
- {
-  "user": "Brian: Now I got the Kingfishers in one ear, him in the other.",
-  "assistant": "ブライアン：今や片耳ではキングフィッシャーズ、もう片方ではあいつの声だ。"
- },
- {
-  "user": "Jason: How's the ankle monitor?",
-  "assistant": "ジェイソン：足首のモニターはどうだ？"
- },
- {
-  "user": "Lucia: Quiet. No one's blowing up my phone, either.",
-  "assistant": "ルシア：静かよ。誰も電話してきてないし。"
- },
- {
-  "user": "Jason: That's got to be them. I'm gonna land.",
-  "assistant": "ジェイソン：あいつらに違いない。着水する。"
- },
- {
-  "user": "Lucia: Yo, you got a spare piece?",
-  "assistant": "ルシア：おい、予備の銃あるか？"
- },
- {
-  "user": "Jason: Get us out of here! Punch it!",
-  "assistant": "ジェイソン：ここから出してくれ！飛ばせ！"
- },
- {
-  "user": "Jason: Pull the stick. We gotta get airborne!",
-  "assistant": "ジェイソン：スティックを引け。飛び立たなきゃ！"
- },
- {
-  "user": "Jason: Yeah, yeah, they'll fish it out.",
-  "assistant": "ジェイソン：ああ、ああ、あいつらが拾い上げるさ。"
- },
- {
-  "user": "Lucia: I got like thirty missed calls from my P.O.",
-  "assistant": "ルシア：保護観察官から30件くらい不在着信があったわ。"
- },
- {
-  "user": "Jason: Fuck, Lu! Is your ankle monitor going off?",
-  "assistant": "ジェイソン：クソッ、ルー！足首のモニターが鳴ってるのか？"
- },
- {
-  "user": "Parole Officer: Get 'em on.",
-  "assistant": "仮釈放執行官：手錠をかけろ。"
- },
- {
-  "user": "Lucia: Y-yes, I do- we do! Thanks so much.",
-  "assistant": "ルシア：は、はい、分かります、私たちも！本当にありがとうございます。"
- },
- {
-  "user": "Jason: Hey, Tommy should be up, let's FruitFace him.",
-  "assistant": "ジェイソン：おい、トミーが起きてるはずだ。FruitFaceで電話しよう。"
- },
- {
-  "user": "Lucia: and we know that we can take care of him.\nUntil it feels real.",
-  "assistant": "ルシア：それに、彼の世話は私たちでできるって分かってる。本物に感じられるまではね。"
- },
- {
-  "user": "Stranger: Yo, stop hoggin' it!",
-  "assistant": "見知らぬ男：おい、独り占めするな！"
- },
- {
-  "user": "Jason: No coke... shit...",
-  "assistant": "ジェイソン：コカインなし……クソ……"
- },
- {
-  "user": "Lucia: Meditate.",
-  "assistant": "ルシア：瞑想。"
- },
- {
-  "user": "Jason: Meditate?",
-  "assistant": "ジェイソン：瞑想？"
- },
- {
-  "user": "Jason: Okay, grab the bricks from the back and split 'em.",
-  "assistant": "ジェイソン：よし、奥からブツの塊を持ってきて分けてくれ。"
- },
- {
-  "user": "Lucia: I don- I don't get really good service out here, so...",
-  "assistant": "ルシア：ここ、電波があまり良くないから……"
- },
- {
-  "user": "Parole Officer: It plays up in the weather, you know?",
-  "assistant": "仮釈放執行官：天気で痛むんだよ、分かるだろ？"
- }
+  {
+    "user": "Manager: Please, no... don't do this to me!",
+    "assistant": "店長：お願いだ、やめてくれ…！"
+  },
+  {
+    "user": "M7: You wanna mess with me, homie? Say it to my face.",
+    "assistant": "M7：俺に楯突く気か、相棒？ 面と向かって言ってみろ。"
+  },
+  {
+    "user": "Kenton: Grab a Fat One!",
+    "assistant": "ケントン：ファット・ワンを掴め！"
+  },
+  {
+    "user": "WARDROBE",
+    "assistant": "ワードローブ"
+  },
+  {
+    "user": "Watches",
+    "assistant": "時計"
+  },
+  {
+    "user": "Exit",
+    "assistant": "閉じる"
+  },
+  {
+    "user": "SET DESTINATION",
+    "assistant": "目的地を設定"
+  },
+  {
+    "user": "QUICK PICKS MINI MART",
+    "assistant": "クイックピックス・ミニマート"
+  },
+  {
+    "user": "Neighborhood bodega selling snacks, drinks, and smokes.",
+    "assistant": "スナック、飲み物、タバコを売る近所のボデガ。"
+  },
+  {
+    "user": "Voice: I flushed that toilet by accident!",
+    "assistant": "声：うっかりあのトイレを流しちゃった！"
+  },
+  {
+    "user": "Criminal: Don't let 'em steal nothing!",
+    "assistant": "犯罪者：何も盗ませるな！"
+  },
+  {
+    "user": "You show them what's up!",
+    "assistant": "あいつらに思い知らせてやれ！"
+  },
+  {
+    "user": "Tourist: The cops are a speed dial away!",
+    "assistant": "観光客：警官はワンコールで来るんだから！"
+  },
+  {
+    "user": "Cop: Beat it.",
+    "assistant": "警官：失せろ。"
+  },
+  {
+    "user": "Cop: Hey! Wanna stop with the horn?",
+    "assistant": "警官：おい！クラクション鳴らすのやめろ！"
+  },
+  {
+    "user": "That money clean.",
+    "assistant": "その金はクリーンだ。"
+  },
+  {
+    "user": "Cluck... cluck-cluck...",
+    "assistant": "コケコッコー…コケコッコー…"
+  },
+  {
+    "user": "He's gotta cluck.",
+    "assistant": "あいつはコケコッコーと鳴かなきゃな。"
+  },
+  {
+    "user": "He always had my back for sure.",
+    "assistant": "あいつはいつも俺の味方だった。"
+  },
+  {
+    "user": "Kenton: that's not a cat you should cross.",
+    "assistant": "ケントン：あいつは敵に回しちゃいけない奴だ。"
+  },
+  {
+    "user": "We pushed it real heavy back then.",
+    "assistant": "あの頃はかなりブツを捌いてた。"
+  },
+  {
+    "user": "Jason: Heard, man.",
+    "assistant": "ジェイソン：了解だ。"
+  },
+  {
+    "user": "Jason: Alright, have a good one.",
+    "assistant": "ジェイソン：じゃあ、元気で。"
+  },
+  {
+    "user": "Hot one today.",
+    "assistant": "今日は暑いな。"
+  },
+  {
+    "user": "This the kind of stuff you get off on, huh?",
+    "assistant": "こういうので興奮するんだな。"
+  },
+  {
+    "user": "Jason: Less she knows the better, huh?",
+    "assistant": "ジェイソン：彼女が知らなければ知らないほどいいだろ？"
+  },
+  {
+    "user": "Whatever they gave me.",
+    "assistant": "何をもらったにせよ、"
+  },
+  {
+    "user": "On it.",
+    "assistant": "わかった、やるよ。"
+  },
+  {
+    "user": "Come on, man, help me up.",
+    "assistant": "なあ、引き上げてくれ。"
+  },
+  {
+    "user": "get me up",
+    "assistant": "引き上げてくれ。"
+  },
+  {
+    "user": "Seriously though, fuck those Kingfishers!",
+    "assistant": "まったく、あのキングフィッシャーズどもはクソくらえだ！"
+  },
+  {
+    "user": "And fuck the king fishers. We'll be fine.",
+    "assistant": "それと、キングフィッシャーズはクソくらえ。俺たちは大丈夫だ。"
+  },
+  {
+    "user": "Whatever you say, Donnie.",
+    "assistant": "はいはい、あんたの言う通りだよ、ドニー。"
+  },
+  {
+    "user": "I swear on my granny grave.",
+    "assistant": "ばあちゃんの墓に誓って。",
+    "note": "B1-B16 of docs/dictionary-candidates-2026-11-28-2120.md, approved by the user 2026-11-28 (Sat) 21:41 (B8 changed to ストッピングパワー by the user)."
+  },
+  {
+    "user": "You don't want these hands.",
+    "assistant": "この拳を食らいたくねえだろ。"
+  },
+  {
+    "user": "Defo.",
+    "assistant": "もちろんだ。"
+  },
+  {
+    "user": "That was an executive decision.",
+    "assistant": "独断で決めたことだ。"
+  },
+  {
+    "user": "Round one! Round one!",
+    "assistant": "1回戦！1回戦！"
+  },
+  {
+    "user": "I went through the trainin'.",
+    "assistant": "訓練は受けたさ。"
+  },
+  {
+    "user": "They ran that in the sandbox. All these babies shoot true.",
+    "assistant": "戦地で使われてた代物だ。どれもまっすぐ飛ぶぜ。"
+  },
+  {
+    "user": "It's got real stoppin' power.",
+    "assistant": "本物のストッピングパワーがある。"
+  },
+  {
+    "user": "You need somethin' that runs clean.",
+    "assistant": "足がつかないやつが要るだろ。"
+  },
+  {
+    "user": "That shit you pulled with Donnie.",
+    "assistant": "ドニー相手にやらかしたあの件か。"
+  },
+  {
+    "user": "You wanna lay your head here?",
+    "assistant": "ここに泊まりたいのか？"
+  },
+  {
+    "user": "I'm not gonna jump you.",
+    "assistant": "襲ったりしないって。"
+  },
+  {
+    "user": "That house is a goddamn revolving door.",
+    "assistant": "あの家は人の出入りがひっきりなしなんだよ。"
+  },
+  {
+    "user": "I've been doing all my dishes in the bathroom.",
+    "assistant": "皿洗いはずっと洗面所でやってる。"
+  },
+  {
+    "user": "Hot shit!",
+    "assistant": "すげえ！"
+  },
+  {
+    "user": "Secret Stash!",
+    "assistant": "秘密の隠し場所！"
+  },
+  {
+    "user": "401K, medical, the works!",
+    "assistant": "401K、医療保険、全部込みだ！",
+    "note": "Supervisor note 2317 / user 2330: \"401K\" (retirement plan) was rendered as an amount, 「40万1千ドル」."
+  },
+  {
+    "user": "Seafront dive bar in Key Lento.",
+    "assistant": "キー・レントにある海辺の場末のバー。",
+    "note": "Supervisor note 2354: \"dive bar\" came back as 「回転ドアバー」."
+  },
+  {
+    "user": "Send Cal next time.",
+    "assistant": "次はカルを寄こしてくれ。",
+    "note": "Note 0108: the name Cal was read as part of a verb (「次はセンド・カルを。」)."
+  },
+  {
+    "user": "Shirley: Did you get my rum?",
+    "assistant": "シャーリー：私のラム、買ってきてくれた？",
+    "note": "Note 0116 (the Shirley conversation): errands, not deliveries; \"they will be\" answers the line before."
+  },
+  {
+    "user": "Shirley: Oh, did you leave it in your car?",
+    "assistant": "シャーリー：あら、車に置いてきたの？"
+  },
+  {
+    "user": "Shirley: You really are a sweetheart, getting me this bottle.",
+    "assistant": "シャーリー：このボトルを買ってきてくれるなんて、本当に優しいのね。"
+  },
+  {
+    "user": "Jason: Hope your Mai Tais are good.\nShirley: Oh, they will be for sure!",
+    "assistant": "ジェイソン：マイタイがうまいといいな。\nシャーリー：ええ、絶対おいしいわよ！"
+  },
+  {
+    "user": "Left your pay for those packages in your mailbox.",
+    "assistant": "荷物代は郵便受けに置いといたぞ。",
+    "note": "Note 0213 (phone): a text with the subject dropped is the sender's own action (\"(I) left your pay…\"), not an order."
+  },
+  {
+    "user": "Go get 'em!",
+    "assistant": "やっちまえ！",
+    "note": "Note 0215: encouragement, not an errand (「買ってきてくれ。」)."
+  },
+  {
+    "user": "Brian will pay for any narcotics, jewelry and marked bills dropped off at his lockup.",
+    "assistant": "ブライアンの保管庫に持ち込んだ麻薬、宝石、印のついた札には、ブライアンが金を払ってくれる。",
+    "note": "Note 2352 P1-9: lockup は密売品の保管場所（「拘置所」は誤り）。"
+  },
+  {
+    "user": "Hey Jason! Was good?",
+    "assistant": "よう、ジェイソン！調子はどうだ？",
+    "note": "Note 2352 P1-9: Was good = wassup（「うまいぞ」は誤り）。"
+  },
+  {
+    "user": "Yeah. With your bun in her oven, dude!",
+    "assistant": "ああ。お前の子を彼女に孕ませてな、相棒！",
+    "note": "Addendum 7（録画3本の誤訳。実際の字幕行そのまま）: bun in the oven＝妊娠"
+  },
+  {
+    "user": "hunger eludes me.",
+    "assistant": "食欲がないんだ。",
+    "note": "Addendum 7（録画3本の誤訳。実際の字幕行そのまま）: 意味の反転を防ぐ"
+  },
+  {
+    "user": "Just.. don't piss the bed again.",
+    "assistant": "とにかく……また寝小便すんなよ。",
+    "note": "Addendum 7（録画3本の誤訳。実際の字幕行そのまま）: piss the bed＝寝小便"
+  },
+  {
+    "user": "Whoa, can you go express yourself somewhere else?",
+    "assistant": "おい、自己表現はよそでやってくれないか？",
+    "note": "Addendum 7（録画3本の誤訳。実際の字幕行そのまま）: express の取り違え防止"
+  },
+  {
+    "user": "Gold necklace, spells out Tomás. For my girl,\nit's our little boy's name...",
+    "assistant": "金のネックレスで、トマスって綴りだ。彼女に贈る、\n俺たちの坊やの名前なんだ……",
+    "note": "Addendum 7（録画3本の誤訳。実際の字幕行そのまま）: spell out＝綴り"
+  },
+  {
+    "user": "So. what you think? You wanna lock that in today?",
+    "assistant": "で、どうする？今日中に決めちゃう？",
+    "note": "Addendum 7（録画3本の誤訳。実際の字幕行そのまま）: lock in＝確定"
+  },
+  {
+    "user": "Great, thanks! Well get that ready for you,\nshould just be a couple a days.",
+    "assistant": "よし、ありがとう！用意しておくよ、\n数日で済むはずだ。",
+    "note": "Addendum 7（録画3本の誤訳。実際の字幕行そのまま）: a couple a days＝数日"
+  },
+  {
+    "user": "You know, with Lucia and ghosting, it's...",
+    "assistant": "ほら、ルシアが連絡を絶ってるのは……",
+    "note": "Addendum 7（録画3本の誤訳。実際の字幕行そのまま）: ghosting＝連絡を絶つ"
+  },
+  {
+    "user": "Get 'em Out!, Poverty Flippers, you know.",
+    "assistant": "『ゲット・エム・アウト！』とか『ポバティ・フリッパーズ』とかさ。",
+    "note": "Addendum 7（録画3本の誤訳。実際の字幕行そのまま）: 番組名はカタカナ"
+  },
+  {
+    "user": "Let's line this puppy up.",
+    "assistant": "こいつを並べようぜ。",
+    "note": "Addendum 7（録画3本の誤訳。実際の字幕行そのまま）: this puppy＝対象物"
+  },
+  {
+    "user": "We gotta reach the rise.",
+    "assistant": "ハイライズに着かなきゃ。",
+    "note": "Addendum 7（録画3本の誤訳。実際の字幕行そのまま）: the rise＝High-Rise"
+  },
+  {
+    "user": "before the city gets a nuclear makeover.",
+    "assistant": "街が大改造される前にね。",
+    "note": "Addendum 7（録画3本の誤訳。実際の字幕行そのまま）: nuclear makeover＝大改造"
+  },
+  {
+    "user": "They're lettin' me out.",
+    "assistant": "出所できるの。",
+    "note": "Addendum 7（録画3本の誤訳。実際の字幕行そのまま）: 刑務所の文脈"
+  },
+  {
+    "user": "They're putting me in a holding pattern and starting all the\npaperwork.",
+    "assistant": "待機扱いにして、書類の手続きを全部\n始めてくれてるの。",
+    "note": "Addendum 7（録画3本の誤訳。実際の字幕行そのまま）: 英単語を残さない"
+  },
+  {
+    "user": "You enjoy acting like a giant ass?",
+    "assistant": "バカみたいな真似して楽しいか？",
+    "note": "Addendum 7（録画3本の誤訳。実際の字幕行そのまま）: ass＝馬鹿者"
+  },
+  {
+    "user": "So.. Uh... Is that it? Is this getting physical?",
+    "assistant": "で……えっと……そういうこと？殴り合いになるのか？",
+    "note": "Addendum 7（録画3本の誤訳。実際の字幕行そのまま）: getting physical＝手が出る"
+  },
+  {
+    "user": "We're ready when you are.",
+    "assistant": "こっちはいつでもいいですよ。",
+    "note": "Addendum 7（録画3本の誤訳。実際の字幕行そのまま）: 定型句"
+  },
+  {
+    "user": "Yeah. Chicks are all about it, man.",
+    "assistant": "ああ。女の子はみんな夢中なんだよ。",
+    "note": "Addendum 7（録画3本の誤訳。実際の字幕行そのまま）: be all about＝夢中"
+  },
+  {
+    "user": "Dropped off scuba to yuh boat man. Happy hunting!",
+    "assistant": "スキューバ一式、船に置いてきたぜ。いい狩りをな！",
+    "note": "Addendum 8（今朝の実地）: drop off＝届ける・置いてくる（「降ろす」は誤り）"
+  },
+  {
+    "user": "Jason: Can't be mad at that.",
+    "assistant": "ジェイソン：文句なしだろ。"
+  },
+  {
+    "user": "Joey: Y'ello, Joey's.",
+    "assistant": "ジョーイ：よぉ、ジョーイだ。"
+  },
+  {
+    "user": "Joey: Y'ello. Joey here.",
+    "assistant": "ジョーイ：よぉ、ジョーイだ。"
+  },
+  {
+    "user": "Joey: Y'ello. This is Joey.",
+    "assistant": "ジョーイ：よぉ、ジョーイだ。"
+  },
+  {
+    "user": "Lori: I can see why he got hung up on you, even with all the drama...",
+    "assistant": "ローリ：あれだけ揉めても、あいつがあんたに夢中になるのも分かるわ。"
+  },
+  {
+    "user": "Lucia: You enjoy yourself. I'm gonna take this outside.",
+    "assistant": "ルシア：楽しんできて。私は外で出るから。"
+  },
+  {
+    "user": "Cal: Oh, you know, just checkin' out the field.",
+    "assistant": "カル：ああ、ほら、相手を物色してるだけだ。"
+  },
+  {
+    "user": "Cal: I'll tell you what, rich divorcées,",
+    "assistant": "カル：まあ、金持ちのバツイチ女ってやつさ。"
+  },
+  {
+    "user": "Brian: Hello... You must be the lady of the hour. Lucia, right?",
+    "assistant": "ブライアン：やあ……今日の主役は君だな。ルシアだろ？"
+  },
+  {
+    "user": "Lucia: Oh my God, stop.. meet me at the bank, okay? There's a Fleeca off the Highway.",
+    "assistant": "ルシア：もうやめて……銀行で待ち合わせして、いい？ハイウェイ沿いにフリーサがあるわ。"
+  },
+  {
+    "user": "Mattia: Thanks for looking out for my girl when she was in that\nplace.",
+    "assistant": "マッティア：彼女があそこにいた時、面倒を見てくれてありがとな。"
+  },
+  {
+    "user": "That's what you get.",
+    "assistant": "ざまあみろ。"
+  },
+  {
+    "user": "You want me to lie on my resume?",
+    "assistant": "履歴書に嘘を書けって言うのか？"
+  },
+  {
+    "user": "I appreciate the protection, but I ain't doing no more favors.",
+    "assistant": "守ってくれるのはありがたいが、もう義理立てはしない。"
+  },
+  {
+    "user": "That's a lot of money to owe the cartel.",
+    "assistant": "カルテルへの借金としては大金だ。"
+  },
+  {
+    "user": "He's probably halfway to Vice City by now.",
+    "assistant": "今頃はバイスシティへ向かう道の半ばだろう。"
+  },
+  {
+    "user": "We still on for tonight?",
+    "assistant": "今夜の予定はまだあるか？"
+  },
+  {
+    "user": "Jason: They tried to set me up with one when I got discharged,",
+    "assistant": "ジェイソン：除隊した時、口座を作らせようとしたんだ。"
+  },
+  {
+    "user": "Jason: Yeah, my girl needs one, too. She just got out of prison.",
+    "assistant": "ジェイソン：ああ、俺の彼女にも必要なんだ。刑務所から出たばかりだからな。"
+  },
+  {
+    "user": "Lucia: The house, Jay.",
+    "assistant": "ルシア：家のためよ、ジェイ。"
+  },
+  {
+    "user": "Manager: You served, right?\nYou thought about getting a veteran's loan?",
+    "assistant": "店長：軍にいたんだろ？\n退役軍人ローンを組もうと思ったか？"
+  },
+  {
+    "user": "Manager: It's your credit.",
+    "assistant": "店長：お前の信用の問題だ。"
+  },
+  {
+    "user": "Jason: Put something away for little man.",
+    "assistant": "ジェイソン：坊やのために少し貯めておけよ。"
+  },
+  {
+    "user": "Jason: She probably just doesn't want you doing any more\nstickups.",
+    "assistant": "ジェイソン：たぶん、あんたにもう強盗なんかしてほしくないんだろうな。"
+  },
+  {
+    "user": "Lucia: The nerve of that guy. Dogshit credit?",
+    "assistant": "ルシア：あの男、いい度胸ね。信用がクソだって？"
+  },
+  {
+    "user": "Jason: Hit me.",
+    "assistant": "ジェイソン：聞いてみて。"
+  },
+  {
+    "user": "Lucia: Can we see what mortgages you have, as well?",
+    "assistant": "ルシア：住宅ローンにはどんなのがあるかも見せてもらえる？"
+  },
+  {
+    "user": "Lucia: Yeah, he talked at my tits for a while.",
+    "assistant": "ルシア：うん、ずっと私の胸を見ながら話してたよ。"
+  },
+  {
+    "user": "Jason: Then Cal moved in, then you showed up,\nso never really had it to myself.",
+    "assistant": "ジェイソン：それでカルが引っ越してきて、お前が現れたから、\n独り占めできたことはなかったな。"
+  },
+  {
+    "user": "Lucia: That fuckin' Donnie guy, what's his deal?",
+    "assistant": "ルシア：あのクソドニーって奴、一体どういうつもりだ？"
+  },
+  {
+    "user": "Manager: The software can be kinda tricky if you don't know what\nyou're doing.",
+    "assistant": "店長：ソフトって、慣れてないと結構ややこしいからな。"
+  },
+  {
+    "user": "Jason: Should call your aunt, check in.",
+    "assistant": "ジェイソン：叔母さんに電話して、様子を聞いておけ。"
+  },
+  {
+    "user": "Lucia: Alright, babe, gimme some space.",
+    "assistant": "ルシア：よし、ベイビー、少し一人にさせて。"
+  },
+  {
+    "user": "Manager: Just keep at it.\nMaybe try and enter those numbers again.",
+    "assistant": "店長：そのまま続けてくれ。\nもう一度あの番号を入力してみろよ。"
+  },
+  {
+    "user": "Jason: I'll get it.",
+    "assistant": "ジェイソン：俺が出すよ。"
+  },
+  {
+    "user": "ACCEPT BRIBE",
+    "assistant": "賄賂を受け取る"
+  },
+  {
+    "user": "DECLINE BRIBE",
+    "assistant": "賄賂を断る"
+  },
+  {
+    "user": "Cal: Well. I think I earned myself a beer!",
+    "assistant": "カル：まあ。ビール一杯分は働いたな！"
+  },
+  {
+    "user": "Brian: Alright, we have a window-",
+    "assistant": "ブライアン：よし、チャンスが――"
+  },
+  {
+    "user": "Jason: You're not going anywhere with that homing beacon strapped to your ankle.",
+    "assistant": "ジェイソン：足首にあの発信機を付けたままじゃ、どこにも行けない。"
+  },
+  {
+    "user": "Cal: Hey, didn't you tell me that she bailed on your ass",
+    "assistant": "カル：おい、あいつがお前を見捨てたって言っただろ？"
+  },
+  {
+    "user": "Cal: Are you gonna clean this thing or are you in your diva phase?",
+    "assistant": "カル：これを掃除するのか、それとも気分屋モードか？"
+  },
+  {
+    "user": "Cal: Clean her up.",
+    "assistant": "カル：船をきれいにしろ。"
+  },
+  {
+    "user": "Brian: Now I got the Kingfishers in one ear, him in the other.",
+    "assistant": "ブライアン：今や片耳ではキングフィッシャーズ、もう片方ではあいつの声だ。"
+  },
+  {
+    "user": "Jason: How's the ankle monitor?",
+    "assistant": "ジェイソン：足首のモニターはどうだ？"
+  },
+  {
+    "user": "Lucia: Quiet. No one's blowing up my phone, either.",
+    "assistant": "ルシア：静かよ。誰も電話してきてないし。"
+  },
+  {
+    "user": "Jason: That's got to be them. I'm gonna land.",
+    "assistant": "ジェイソン：あいつらに違いない。着水する。"
+  },
+  {
+    "user": "Lucia: Yo, you got a spare piece?",
+    "assistant": "ルシア：おい、予備の銃あるか？"
+  },
+  {
+    "user": "Jason: Get us out of here! Punch it!",
+    "assistant": "ジェイソン：ここから出してくれ！飛ばせ！"
+  },
+  {
+    "user": "Jason: Pull the stick. We gotta get airborne!",
+    "assistant": "ジェイソン：スティックを引け。飛び立たなきゃ！"
+  },
+  {
+    "user": "Jason: Yeah, yeah, they'll fish it out.",
+    "assistant": "ジェイソン：ああ、ああ、あいつらが拾い上げるさ。"
+  },
+  {
+    "user": "Lucia: I got like thirty missed calls from my P.O.",
+    "assistant": "ルシア：保護観察官から30件くらい不在着信があったわ。"
+  },
+  {
+    "user": "Jason: Fuck, Lu! Is your ankle monitor going off?",
+    "assistant": "ジェイソン：クソッ、ルー！足首のモニターが鳴ってるのか？"
+  },
+  {
+    "user": "Parole Officer: Get 'em on.",
+    "assistant": "仮釈放執行官：手錠をかけろ。"
+  },
+  {
+    "user": "Lucia: Y-yes, I do- we do! Thanks so much.",
+    "assistant": "ルシア：は、はい、分かります、私たちも！本当にありがとうございます。"
+  },
+  {
+    "user": "Jason: Hey, Tommy should be up, let's FruitFace him.",
+    "assistant": "ジェイソン：おい、トミーが起きてるはずだ。FruitFaceで電話しよう。"
+  },
+  {
+    "user": "Lucia: and we know that we can take care of him.\nUntil it feels real.",
+    "assistant": "ルシア：それに、彼の世話は私たちでできるって分かってる。本物に感じられるまではね。"
+  },
+  {
+    "user": "Stranger: Yo, stop hoggin' it!",
+    "assistant": "見知らぬ男：おい、独り占めするな！"
+  },
+  {
+    "user": "Jason: No coke... shit...",
+    "assistant": "ジェイソン：コカインなし……クソ……"
+  },
+  {
+    "user": "Lucia: Meditate.",
+    "assistant": "ルシア：瞑想。"
+  },
+  {
+    "user": "Jason: Meditate?",
+    "assistant": "ジェイソン：瞑想？"
+  },
+  {
+    "user": "Jason: Okay, grab the bricks from the back and split 'em.",
+    "assistant": "ジェイソン：よし、奥からブツの塊を持ってきて分けてくれ。"
+  },
+  {
+    "user": "Lucia: I don- I don't get really good service out here, so...",
+    "assistant": "ルシア：ここ、電波があまり良くないから……"
+  },
+  {
+    "user": "Parole Officer: It plays up in the weather, you know?",
+    "assistant": "仮釈放執行官：天気で痛むんだよ、分かるだろ？"
+  },
+  {
+    "user": "Kingfishers: Stay on him!",
+    "assistant": "キングフィッシャーズ：離れるな！"
+  },
+  {
+    "user": "Donnie: Almost outta here!",
+    "assistant": "ドニー：もうすぐ出られる！"
+  },
+  {
+    "user": "Jason: Better. Not good.",
+    "assistant": "ジェイソン：マシになった。まだダメだ。"
+  },
+  {
+    "user": "Donnie: You done your checks?",
+    "assistant": "ドニー：点検は済ませたか？"
+  },
+  {
+    "user": "Donnie: Who exactly is this plug?",
+    "assistant": "ドニー：その売人って、一体何者なんだ？"
+  },
+  {
+    "user": "Oh, a hex key.",
+    "assistant": "お、六角レンチだ。"
+  },
+  {
+    "user": "I'm having a bushwacker.",
+    "assistant": "俺はブッシュワッカーを飲んでる。"
+  },
+  {
+    "user": "Donnie: Get above me and watch my speed.",
+    "assistant": "ドニー：俺の上空に来て、速度を見ててくれ。"
+  },
+  {
+    "user": "Everybody gotta get their bag.",
+    "assistant": "誰もが稼ぎに行かなきゃいけないんだ。"
+  },
+  {
+    "user": "Opponent: Tryin' to play?",
+    "assistant": "相手：勝負するか？"
+  },
+  {
+    "user": "Andrew: You have a good one.",
+    "assistant": "アンドリュー：じゃあな、元気で。"
+  },
+  {
+    "user": "Staff Member: Qué bolá.",
+    "assistant": "店員：よお。"
+  },
+  {
+    "user": "There's still pieces in the box!",
+    "assistant": "まだ箱の中に部品が残ってる！"
+  },
+  {
+    "user": "You got a good set up there.",
+    "assistant": "なかなかいい環境だな。"
+  },
+  {
+    "user": "Lucia: It's clear, see?",
+    "assistant": "ルシア：空っぽだよ、ほら。"
+  },
+  {
+    "user": "Patron: Better than anything Bean Machine ever shat out.",
+    "assistant": "客：ビーン・マシーンのどのコーヒーより最高だ。"
+  },
+  {
+    "user": "Patron: Another round over here!",
+    "assistant": "客：こっちにもう一杯！"
+  },
+  {
+    "user": "Lucia: It's my P.O.",
+    "assistant": "ルシア：保護観察官からだ。"
+  },
+  {
+    "user": "Final Chapter: Let's roll.",
+    "assistant": "ファイナル・チャプター：行くぞ。"
+  }
 ]
