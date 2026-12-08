@@ -4388,7 +4388,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     static func isStandaloneLabelForBench(_ line: String) -> Bool { isStandaloneLabel(line) }
 
     static func readingTokenLimit(for text: String) -> Int {
-        max(48, min(768, text.count + 32))
+        // Addendum 31: the old cap (source characters + 32) starved
+        // long blocks -- Japanese needs well over one token per source
+        // character, and magazine blocks came back cut mid-word
+        // (session EEF80AF6). The cap only bounds runaway output; a
+        // finished translation stops at EOS long before it.
+        max(64, min(1024, Int(Double(text.count) * 1.6) + 64))
     }
 
     /// An instruction chip's text (addendum 4). Button-prompt lines are
@@ -5297,6 +5302,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             // subtitle path guards this with coversAllLines; the
             // reading path did not). Retranslate line by line so
             // every source line gets its own translation.
+            // Addendum 31: a failed line no longer aborts the pass.
+            // Holes are filled from the unit translation where it has
+            // a line at that index, and the assembly shows the source
+            // for any hole left over -- a line is never silently
+            // dropped (session EEF80AF6 lost two magazine blocks'
+            // back halves to the old break).
+            let unitLines = translatedRest
             var perLine: [String] = []
             var complete = true
             for line in rest {
@@ -5305,11 +5317,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
                                                     priority: priority) {
                     perLine.append(value)
                 } else {
+                    perLine.append("")
                     complete = false
-                    break
                 }
             }
-            if complete { translatedRest = perLine }
+            if complete {
+                translatedRest = perLine
+            } else if perLine.count == rest.count {
+                translatedRest = perLine.enumerated().map { index, value in
+                    value.isEmpty && index < unitLines.count ? unitLines[index] : value
+                }
+            }
         }
         var out: [String] = []
         for index in lines.indices {

@@ -54,6 +54,12 @@ final class ReadingCleanupTests: XCTestCase {
         XCTAssertFalse(PlamoTranslator.containsForeignScript("ブッシュワッカー（カクテル）"))
     }
 
+    func testAddendum31TokenLimit() {
+        XCTAssertGreaterThanOrEqual(AppDelegate.readingTokenLimit(for: String(repeating: "a", count: 194)), 300)
+        XCTAssertLessThanOrEqual(AppDelegate.readingTokenLimit(for: String(repeating: "a", count: 5000)), 1024)
+        XCTAssertGreaterThanOrEqual(AppDelegate.readingTokenLimit(for: "Hi"), 64)
+    }
+
     func testDanglingFragment() {
         for line in ["Make the", "Hake the", "Helen the", "lake the"] {
             XCTAssertTrue(SubtitleNoiseFilter.isGarbageLine(line), line)

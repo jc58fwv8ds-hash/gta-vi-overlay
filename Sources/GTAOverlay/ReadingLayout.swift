@@ -5,7 +5,10 @@ import AppKit
 /// path serves the window on screen and the frame burned into a
 /// recording, so what the recording shows is what the user saw.
 enum ReadingLayout {
-    static let background = NSColor(calibratedRed: 0.07, green: 0.08, blue: 0.11, alpha: 0.9)
+    // Addendum 31: at 0.9 the game's own text panel read through the
+    // book box and collided with the translation (session EEF80AF6);
+    // 0.97 keeps a hint of translucency without the bleed-through.
+    static let background = NSColor(calibratedRed: 0.07, green: 0.08, blue: 0.11, alpha: 0.97)
     static let headerColor = NSColor(calibratedWhite: 0.68, alpha: 1)
     static let bodyColor = NSColor(calibratedWhite: 0.94, alpha: 1)
     static let dividerColor = NSColor(calibratedWhite: 1, alpha: 0.16)
