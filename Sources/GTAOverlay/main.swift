@@ -4989,6 +4989,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     /// Latin fragment is a failed translation, not a label.
     private static func isGarbageTranslation(_ translation: String) -> Bool {
         let trimmed = translation.trimmingCharacters(in: .whitespacesAndNewlines)
+        // Addendum 29: script contamination (replacement characters,
+        // Vietnamese tone letters) is garbage at any length, not just
+        // in short fragments (session CA23E683: \u300c\u1EA0\u8cfc\u5165\u6e08\u307f\u300d on a plate).
+        if PlamoTranslator.containsForeignScript(trimmed) { return true }
         guard trimmed.count <= 8 else { return false }
         var japanese = 0
         var latinRun = 0

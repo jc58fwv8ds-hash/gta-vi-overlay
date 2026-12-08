@@ -720,10 +720,10 @@ final class PlamoTranslator {
             do {
                 let out = try await gemma.translate(text, system: prompt.gemmaSystemPrompt(for: text, conditional: conditional),
                                                     maxTokens: maxTokens)
-                if Self.containsJapanese(out) {
+                if Self.containsJapanese(out), !Self.containsForeignScript(out) {
                     return ReadingPrompt.applyTone(Self.correctKatakana(out), tone: tone)
                 }
-                onDiagnostic?("gemma_fallback", ["reason": "no_japanese"])
+                onDiagnostic?("gemma_fallback", ["reason": Self.containsJapanese(out) ? "foreign_script" : "no_japanese"])
             } catch {
                 onDiagnostic?("gemma_fallback", ["reason": error.localizedDescription])
             }
@@ -864,9 +864,22 @@ final class PlamoTranslator {
     /// which sends it to the retry and repair paths.
     static func containsForeignScript(_ text: String) -> Bool {
         text.unicodeScalars.contains { scalar in
+            // Addendum 29: U+FFFD is not alphabetic, so the check below
+            // waved it through, and replacement characters were shown
+            // in a live subtitle (session CA23E683: \u300c\u30d3\u30fc\uFFFD\uFFFD\uFFFD\u30fb\u30de\u30b7\u30f3\u300d).
+            if scalar.value == 0xFFFD { return true }
             guard scalar.properties.isAlphabetic else { return false }
             let v = scalar.value
-            return !((0x0000...0x024F).contains(v) || (0x1E00...0x1EFF).contains(v)
+            // Addendum 29: the distinctively Vietnamese base letters
+            // inside the general Latin range (\u0110 \u0111 \u01a0 \u01a1 \u01af \u01b0) have no
+            // place in a Japanese rendering of English or Spanish.
+            if v == 0x0110 || v == 0x0111 || v == 0x01A0 || v == 0x01A1
+                || v == 0x01AF || v == 0x01B0 { return true }
+            // Latin Extended Additional (0x1E00...0x1EFF) is no longer
+            // allowed: its only living use is precomposed Vietnamese
+            // tone letters, which leaked into live translations
+            // (\u300cl\u1EA1i\u300d, \u300c\u1EA0\u8cfc\u5165\u6e08\u307f\u300d, session CA23E683).
+            return !((0x0000...0x024F).contains(v)
                 || (0x3000...0x30FF).contains(v) || (0x31F0...0x31FF).contains(v)
                 || (0x3400...0x9FFF).contains(v) || (0xF900...0xFAFF).contains(v)
                 || (0xFF00...0xFFEF).contains(v))

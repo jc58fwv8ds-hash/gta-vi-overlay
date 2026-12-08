@@ -45,6 +45,13 @@ final class ReadingCleanupTests: XCTestCase {
         XCTAssertFalse(PlamoTranslator.containsForeignScript("ジェイソン：おい、二人とも。"))
         XCTAssertFalse(PlamoTranslator.containsForeignScript("ラ・カンティーナ（スペイン語）"))
         XCTAssertFalse(PlamoTranslator.containsForeignScript("ÉL dijo café"))
+        // Addendum 29: replacement characters and Vietnamese tone
+        // letters that reached the screen in session CA23E683.
+        XCTAssertTrue(PlamoTranslator.containsForeignScript("ビー\u{FFFD}\u{FFFD}\u{FFFD}・マシン"))
+        XCTAssertTrue(PlamoTranslator.containsForeignScript("聞きたくなくて、l\u{1EA1}i 断らなきゃ"))
+        XCTAssertTrue(PlamoTranslator.containsForeignScript("\u{1EA0}購入済み"))
+        XCTAssertTrue(PlamoTranslator.containsForeignScript("俺はモヴィニ\u{1ECB}"))
+        XCTAssertFalse(PlamoTranslator.containsForeignScript("ブッシュワッカー（カクテル）"))
     }
 
     func testDanglingFragment() {
