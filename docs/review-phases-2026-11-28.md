@@ -1238,3 +1238,13 @@ OCRワーカの詰まり（追補12の自動採取が初めて実地で発火）
 - reading-terms に41件追加（repo 530→571、App Support 1014→1055）：REVOLVER→リボルバー等の武器店誤訳（革命／カーマイン／不滅／樽）、ルアー系、ATM の Withdraw→出金、MINOR PARTS→小物パーツ、空訳だったラベル類（RANGE→射程、MODS→改造、DEFUSE→解除 等）、麻薬スラング（perico／yayo→コカイン、mota／mary jane→マリファナ 等）。既存キー「wear」は既存値「着る」を保持（上書きなし）。
 - テストのアサーションを324メッセージに更新し、swift test 全87件・失敗0。コミット 75db656、push済み。
 - 未対応（コード側の課題として継続）：読む表示の空訳の残り（フッター複合行など）、訳文への文字化け・異言語トークン混入のフィルタ、プレート同士の重なり（12-03録画）、雑誌表示の行重なりとブロック切断、下部中央の操作プロンプト（Talk to Brian）の取りこぼし。いずれも実地の目視確認が取れるまで「直した」とは言わない。
+
+## 追補29（2026-12-08（火）、訳文への異物混入フィルタ）
+
+セッションCA23E683で表示された訳文の文字化け・異言語混入（U+FFFD「ビー���・マシン」、ベトナム語「lại」「Ạ購入済み」）への対策。原因は containsForeignScript がラテン拡張追加ブロック（0x1E00–0x1EFF、ベトナム語の声調付き合字が住む範囲）を明示的に許可していたことと、U+FFFD が非アルファベットのため検査をすり抜けていたこと。Gemma経路は同検査自体が無かった。
+
+- PlamoTranslator.containsForeignScript：U+FFFD を混入として検出、0x1E00–0x1EFF の許可を撤廃、一般ラテン範囲内のベトナム語固有の基底文字（Đ đ Ơ ơ Ư ư）も検出対象に追加。
+- PlamoTranslator.requestTranslation の Gemma 分岐：日本語チェックに加えて同検査を通らない出力を採用せず、Plamo 経路へフォールバック（診断 gemma_fallback / reason: foreign_script）。
+- main.swift isGarbageTranslation：混入訳は長さによらずプレートを出さない（従来は8文字以下の断片のみ）。
+- テスト testForeignScript に実例5件を追加。全87件・失敗0。署名ビルド（DR leaf 一致）→ rm＋ditto で入れ替え、codesign --verify 通過。コミット b32c07e。
+- 実地の確認（混入訳が表示されなくなること）は次のプレイでログ確認するまで未検証。
